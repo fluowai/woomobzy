@@ -25,5 +25,4 @@ ai_worker
 instagram-service
 instagram-worker
 database
-migrations
 sql

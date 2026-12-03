@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useNavigate, useLocation, Link } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import {
   Search,
   Bell,
@@ -7,16 +7,11 @@ import {
   LogOut,
   Building2,
   Trees,
-  User,
   Settings,
-  ShieldCheck,
   Check,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import {
-  getProfileDisplayTitle,
-  normalizeProfileRole,
-} from '@/src/lib/navigationConfig';
+import { getRoleDisplayName, getScopeHeaderTitle } from '@/src/lib/rbac';
 
 interface WorkspaceTopBarProps {
   currentSection?: string;
@@ -24,10 +19,9 @@ interface WorkspaceTopBarProps {
 }
 
 export const WorkspaceTopBar: React.FC<WorkspaceTopBarProps> = ({
-  currentSection = 'Visão geral',
-  badgeCount = 3,
+  badgeCount = 0,
 }) => {
-  const { profile, signOut } = useAuth();
+  const { profile, accessScope, canonicalRole, signOut } = useAuth();
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -35,47 +29,41 @@ export const WorkspaceTopBar: React.FC<WorkspaceTopBarProps> = ({
   const [searchValue, setSearchValue] = useState('');
 
   const isRural = pathname.startsWith('/rural');
-  const isSuperAdmin = pathname.startsWith('/superadmin');
-  const isMegaAdmin = pathname.startsWith('/megaadmin');
-  const isWooControl = pathname.startsWith('/woo-control');
+  const scopeType = accessScope?.type || 'TENANT';
 
-  const activeContext = isWooControl
-    ? 'woocontrol'
-    : isMegaAdmin
-    ? 'megaadmin'
-    : isSuperAdmin
-    ? 'superadmin'
-    : isRural
-    ? 'rural'
-    : 'urban';
+  // STRICT RULE: Urban/Rural switcher ONLY for MIXED operational tenants
+  const showModalitySwitcher =
+    scopeType === 'TENANT' && accessScope?.modality === 'MIXED';
 
-  const role = normalizeProfileRole(profile?.role);
-  const orgNiche = String(profile?.organization?.niche || '').toLowerCase();
-  const isHybridOrg =
-    orgNiche === 'hibrido' ||
-    orgNiche === 'hybrid' ||
-    role === 'superadmin' ||
-    role === 'platform_admin' ||
-    role === 'platform_owner';
-
-  const displayTitle = getProfileDisplayTitle(
-    profile?.role,
-    activeContext,
+  const displayTitle = getScopeHeaderTitle(
+    accessScope,
     profile?.organization?.name
   );
 
   const displayName =
-    profile?.full_name ||
-    (profile as any)?.name ||
-    'Paulo Argolo';
+    profile?.full_name?.trim() ||
+    profile?.name?.trim() ||
+    profile?.email?.split('@')[0] ||
+    'Usuário';
+
+  const roleLabel = canonicalRole ? getRoleDisplayName(canonicalRole) : 'Usuário';
 
   const userInitials =
     displayName
       .split(' ')
       .filter(Boolean)
       .slice(0, 2)
-      .map((n: string) => n[0].toUpperCase())
-      .join('') || 'UR';
+      .map((n: string) => n[0]?.toUpperCase() || '')
+      .join('') || 'WM';
+
+  const settingsTarget =
+    scopeType === 'PLATFORM'
+      ? '/platform/settings'
+      : scopeType === 'RESELLER'
+        ? '/reseller/branding'
+        : isRural
+          ? '/rural/settings'
+          : '/urban/settings';
 
   const handleLogout = async () => {
     try {
@@ -87,60 +75,53 @@ export const WorkspaceTopBar: React.FC<WorkspaceTopBarProps> = ({
   };
 
   const getSearchPlaceholder = () => {
-    if (role === 'broker') return 'Buscar por lead, cliente, imóvel ou código...';
-    if (role === 'assistente') return 'Buscar cliente, imóvel ou atendimento...';
-    if (isRural) return 'Buscar por propriedade, cliente, investidor ou protocolo...';
-    if (isSuperAdmin) return 'Buscar por organização...';
-    return 'Buscar por cliente, lead, imóvel ou código...';
+    if (scopeType === 'PLATFORM') {
+      return 'Buscar clientes, revendas, assinaturas...';
+    }
+    if (scopeType === 'RESELLER') {
+      return 'Buscar meus clientes, assinaturas...';
+    }
+    if (isRural) {
+      return 'Buscar propriedades rurais, investidores, contratos...';
+    }
+    return 'Buscar leads, imóveis, clientes, contratos...';
   };
 
   return (
-    <header className="sticky top-0 z-40 flex h-16 w-full items-center justify-between border-b border-[#E5E7EB] bg-white px-4 lg:px-6 gap-3 select-none">
-      {/* Left: Role / Context Title */}
-      <div className="flex items-center gap-3 shrink-0">
-        <div className="flex items-center gap-2">
-          {role === 'broker' || role === 'assistente' ? (
-            <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] text-xs font-bold text-[#182230]">
-              <User size={14} className="text-[#526071]" />
-              <span>{displayTitle}</span>
-            </div>
-          ) : (
-            <span className="text-sm font-bold text-[#182230] tracking-tight hidden sm:inline-block">
-              {displayTitle}
-            </span>
-          )}
-        </div>
+    <header className="sticky top-0 z-30 flex h-[60px] w-full items-center justify-between border-b border-[#E2E8F0] bg-white px-4 lg:px-6 gap-3 select-none">
+      <div className="flex items-center gap-3 min-w-0">
+        <span className="text-sm font-semibold text-[#334155] truncate">
+          {displayTitle}
+        </span>
       </div>
 
-      {/* Center: Search Bar */}
       <div className="flex-1 max-w-md mx-2 hidden sm:block">
         <div className="relative w-full">
           <Search
             size={15}
-            className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[#526071]"
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#64748B]"
           />
           <input
             type="text"
             value={searchValue}
             onChange={(e) => setSearchValue(e.target.value)}
             placeholder={getSearchPlaceholder()}
-            className="h-9 w-full rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] pl-9 pr-3 text-xs font-medium text-[#182230] placeholder:text-[#526071] focus:border-[#FF6A00] focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#FF6A00]/20 transition"
+            className="h-9 w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] pl-9 pr-3 text-xs font-medium text-[#0F172A] placeholder:text-[#64748B] focus:border-[#FF6A00] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#FF6A00]/15 transition-colors"
           />
         </div>
       </div>
 
-      {/* Right: Switcher, Notifications & Profile */}
-      <div className="flex items-center gap-3 shrink-0">
-        {/* Niche Switcher (Urbano / Rural) - apenas quando híbrido ou autorizado */}
-        {isHybridOrg && (
+      <div className="flex items-center gap-2.5 shrink-0">
+        {showModalitySwitcher && (
           <div className="relative">
             <button
+              type="button"
               onClick={() => setContextMenuOpen(!contextMenuOpen)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] hover:bg-gray-100 text-xs font-semibold text-[#182230] transition cursor-pointer"
+              className="flex h-9 items-center gap-1.5 px-3 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-[#F1F5F9] text-xs font-semibold text-[#0F172A] transition-colors cursor-pointer"
             >
               {isRural ? (
                 <>
-                  <Trees size={14} className="text-emerald-600" />
+                  <Trees size={14} className="text-[#15803D]" />
                   <span>Rural</span>
                 </>
               ) : (
@@ -149,18 +130,21 @@ export const WorkspaceTopBar: React.FC<WorkspaceTopBarProps> = ({
                   <span>Urbano</span>
                 </>
               )}
-              <ChevronDown size={13} className="text-[#526071]" />
+              <ChevronDown size={13} className="text-[#64748B]" />
             </button>
 
             {contextMenuOpen && (
-              <div className="absolute right-0 mt-1.5 w-36 rounded-xl border border-[#E5E7EB] bg-white p-1 shadow-lg z-50 text-xs font-medium">
+              <div className="absolute right-0 mt-1.5 w-36 rounded-xl border border-[#E2E8F0] bg-white p-1 shadow-md z-50 text-xs font-medium">
                 <button
+                  type="button"
                   onClick={() => {
                     setContextMenuOpen(false);
                     navigate('/urban');
                   }}
-                  className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 transition ${
-                    !isRural ? 'bg-orange-50 text-[#FF6A00] font-bold' : 'text-[#182230] hover:bg-gray-50'
+                  className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 transition-colors ${
+                    !isRural
+                      ? 'bg-[#FFF3E8] text-[#C2410C] font-semibold'
+                      : 'text-[#334155] hover:bg-[#F8FAFC]'
                   }`}
                 >
                   <span className="flex items-center gap-2">
@@ -169,12 +153,15 @@ export const WorkspaceTopBar: React.FC<WorkspaceTopBarProps> = ({
                   {!isRural && <Check size={14} />}
                 </button>
                 <button
+                  type="button"
                   onClick={() => {
                     setContextMenuOpen(false);
                     navigate('/rural');
                   }}
-                  className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 transition ${
-                    isRural ? 'bg-emerald-50 text-emerald-700 font-bold' : 'text-[#182230] hover:bg-gray-50'
+                  className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 transition-colors ${
+                    isRural
+                      ? 'bg-[#F0FDF4] text-[#15803D] font-semibold'
+                      : 'text-[#334155] hover:bg-[#F8FAFC]'
                   }`}
                 >
                   <span className="flex items-center gap-2">
@@ -187,9 +174,9 @@ export const WorkspaceTopBar: React.FC<WorkspaceTopBarProps> = ({
           </div>
         )}
 
-        {/* Notification Bell */}
         <button
-          className="relative flex h-9 w-9 items-center justify-center rounded-lg border border-[#E5E7EB] text-[#526071] hover:bg-gray-50 hover:text-[#182230] transition cursor-pointer"
+          type="button"
+          className="relative flex h-9 w-9 items-center justify-center rounded-lg border border-[#E2E8F0] text-[#64748B] hover:bg-[#F8FAFC] hover:text-[#0F172A] transition-colors cursor-pointer"
           aria-label="Notificações"
         >
           <Bell size={16} />
@@ -198,64 +185,50 @@ export const WorkspaceTopBar: React.FC<WorkspaceTopBarProps> = ({
           )}
         </button>
 
-        {/* User Profile Dropdown */}
         <div className="relative">
           <button
+            type="button"
             onClick={() => setUserMenuOpen(!userMenuOpen)}
-            className="flex items-center gap-2 rounded-full border border-[#E5E7EB] p-1 pr-2.5 hover:border-gray-300 transition cursor-pointer"
+            className="flex items-center gap-2 rounded-lg px-1.5 py-1 hover:bg-[#F8FAFC] transition-colors cursor-pointer"
           >
-            <div className="flex h-7 w-7 items-center justify-center rounded-full bg-[#FF6A00] text-xs font-bold text-white">
+            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#FFF3E8] text-xs font-bold text-[#C2410C]">
               {userInitials}
             </div>
             <div className="hidden lg:flex flex-col text-left leading-tight">
-              <span className="text-xs font-semibold text-[#182230] max-w-[130px] truncate">
+              <span className="text-[13px] font-semibold text-[#0F172A] max-w-[130px] truncate">
                 {displayName}
               </span>
-              <span className="text-[10px] text-[#526071] max-w-[130px] truncate">
-                {profile?.organization?.name || displayTitle}
+              <span className="text-[11px] text-[#64748B] max-w-[130px] truncate">
+                {roleLabel}
               </span>
             </div>
-            <ChevronDown size={14} className="text-[#526071]" />
+            <ChevronDown size={14} className="text-[#64748B]" />
           </button>
 
-          {/* User Menu Dropdown */}
           {userMenuOpen && (
-            <div className="absolute right-0 mt-2 w-56 rounded-xl border border-[#E5E7EB] bg-white p-1.5 shadow-xl z-50 text-xs">
-              <div className="px-3 py-2 border-b border-[#E5E7EB] mb-1">
-                <p className="font-bold text-[#182230] truncate">{displayName}</p>
-                <p className="text-[11px] text-[#526071] truncate">{profile?.organization?.name || displayTitle}</p>
+            <div className="absolute right-0 mt-2 w-56 rounded-xl border border-[#E2E8F0] bg-white p-1.5 shadow-md z-50 text-xs">
+              <div className="px-3 py-2 border-b border-[#E2E8F0] mb-1">
+                <p className="font-semibold text-[#0F172A] truncate">{displayName}</p>
+                <p className="text-[11px] text-[#64748B] truncate">{roleLabel}</p>
               </div>
 
-              {/* Órulo individual link para corretor */}
-              {role === 'broker' && (
-                <button
-                  onClick={() => {
-                    setUserMenuOpen(false);
-                    navigate(`${isRural ? '/rural' : '/urban'}/settings?tab=integracoes`);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-[#526071] hover:bg-gray-50 hover:text-[#182230] transition"
-                >
-                  <ShieldCheck size={14} /> Integração Órulo
-                </button>
-              )}
-
-              {(role === 'admin' || role === 'superadmin' || role === 'platform_admin' || role === 'platform_owner') && (
-                <button
-                  onClick={() => {
-                    setUserMenuOpen(false);
-                    navigate(`${isRural ? '/rural' : '/urban'}/settings`);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-[#526071] hover:bg-gray-50 hover:text-[#182230] transition"
-                >
-                  <Settings size={14} /> Configurações
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setUserMenuOpen(false);
+                  navigate(settingsTarget);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-[#334155] hover:bg-[#F8FAFC] hover:text-[#0F172A] transition-colors cursor-pointer"
+              >
+                <Settings size={14} /> Configurações
+              </button>
 
               <button
+                type="button"
                 onClick={handleLogout}
-                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-red-600 hover:bg-red-50 transition cursor-pointer mt-1 border-t border-[#E5E7EB]"
+                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-[#B91C1C] hover:bg-[#FEF2F2] transition-colors cursor-pointer mt-1 border-t border-[#E2E8F0]"
               >
-                <LogOut size={14} /> Sair do Sistema
+                <LogOut size={14} /> Sair
               </button>
             </div>
           )}

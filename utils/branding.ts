@@ -1,10 +1,10 @@
 import { getRuntimeEnv } from './runtimeConfig';
 
-export const PLATFORM_BRAND_NAME = 'WooTech';
-export const PRODUCT_NAME = 'Imob';
-export const COMMERCIAL_PRODUCT_NAME = 'WooTech Imob';
+export const PLATFORM_BRAND_NAME = 'WooMobzy';
+export const PRODUCT_NAME = 'WooMobzy';
+export const COMMERCIAL_PRODUCT_NAME = 'WooMobzy';
 export const PLATFORM_TAGLINE =
-  'CRM imobiliario unificado do ecossistema WooTech.';
+  'Plataforma SaaS de gestão imobiliária para operações urbanas, rurais e revendas White Label.';
 
 export const PANEL_URL = getRuntimeEnv(
   'VITE_PANEL_URL',

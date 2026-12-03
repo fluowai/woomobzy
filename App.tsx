@@ -18,6 +18,7 @@ import FullScreenSpinner from './components/FullScreenSpinner';
 import NicheRedirect from './components/NicheRedirect';
 import SuperAdminGuard from './components/SuperAdminGuard';
 import MegaAdminGuard from './components/MegaAdminGuard';
+import ResellerGuard from './components/ResellerGuard';
 import WooControlGuard from './components/WooControlGuard';
 import SubscriptionGuard from './components/SubscriptionGuard';
 import SuspendedGuard from './components/SuspendedGuard';
@@ -268,7 +269,6 @@ const AppContent: React.FC = () => {
     <Suspense fallback={<FullScreenSpinner />}>
       <Toaster richColors closeButton position="top-right" />
 
-      <ImpersonationBanner />
       <SuperAdminGuard>
         <Routes>
           {/* ====== PUBLIC ROUTES ====== */}
@@ -284,11 +284,30 @@ const AppContent: React.FC = () => {
           <Route path="/lp/:slug" element={<PublicLandingPage />} />
           <Route path="/quiz/:slug" element={<PublicQuiz />} />
           <Route path="/login" element={<Login />} />
+          <Route path="/auth/login" element={<Login />} />
+          <Route path="/auth/forgot-password" element={<Navigate to="/login" replace />} />
+          <Route path="/auth/reset-password" element={<Navigate to="/login" replace />} />
           <Route
             path="/embreve"
             element={<PublicLandingPage forceComingSoon={true} />}
           />
           <Route path="/register" element={<Register />} />
+          <Route
+            path="/app"
+            element={
+              <ProtectedRoute>
+                <NicheRedirect />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/app/*"
+            element={
+              <ProtectedRoute>
+                <NicheRedirect />
+              </ProtectedRoute>
+            }
+          />
 
           {/* ====== PORTAIS EXTERNOS & ACESSO PENDENTE (PORTAL LAYOUT) ====== */}
           <Route element={<PortalLayout />}>
@@ -627,7 +646,42 @@ const AppContent: React.FC = () => {
             <Route path="settings" element={<WooSettings />} />
           </Route>
 
-          {/* ====== MEGA ADMIN ====== */}
+          {/* ====== PLATFORM (CANONICAL MEGA ADMIN) ====== */}
+          <Route
+            path="/platform"
+            element={
+              <ProtectedRoute>
+                <MegaAdminGuard>
+                  <MegaAdminLayout />
+                </MegaAdminGuard>
+              </ProtectedRoute>
+            }
+          >
+            <Route index element={<Navigate to="/platform/dashboard" replace />} />
+            <Route path="dashboard" element={<MegaAdminDashboard />} />
+            <Route path="resellers" element={<ResellerManager />} />
+            <Route path="direct-clients" element={<DirectClientsManager />} />
+            <Route path="tenants" element={<TenantManager />} />
+            <Route path="plans" element={<PlanManager />} />
+            <Route path="subscriptions" element={<PlanManager />} />
+            <Route path="modules" element={<FeatureFlags />} />
+            <Route path="billing" element={<BillingOverview />} />
+            <Route path="users" element={<TeamManager />} />
+            <Route path="domains" element={<DomainManager />} />
+            <Route path="templates" element={<TemplateManager />} />
+            <Route path="integrations" element={<ConnectionManager />} />
+            <Route path="ai-credits" element={<AiCreditsHub />} />
+            <Route path="infrastructure" element={<PlatformMonitoring />} />
+            <Route path="analytics" element={<AnalyticsDashboard />} />
+            <Route path="storage" element={<StorageIntelligence />} />
+            <Route path="importer" element={<SmartImporter />} />
+            <Route path="fluowai-migration" element={<FluowaiMigration />} />
+            <Route path="support" element={<SupportManager />} />
+            <Route path="audit" element={<MegaAuditLog />} />
+            <Route path="settings" element={<MegaGlobalSettings />} />
+          </Route>
+
+          {/* ====== MEGA ADMIN (LEGACY ALIAS PRESERVED) ====== */}
           <Route
             path="/megaadmin"
             element={
@@ -670,12 +724,40 @@ const AppContent: React.FC = () => {
             <Route path="settings" element={<MegaGlobalSettings />} />
           </Route>
 
-          {/* ====== SUPER ADMIN ====== */}
+          {/* ====== RESELLER (CANONICAL WHITE LABEL) ====== */}
+          <Route
+            path="/reseller"
+            element={
+              <ProtectedRoute>
+                <ResellerGuard>
+                  <SuperAdminLayout />
+                </ResellerGuard>
+              </ProtectedRoute>
+            }
+          >
+            <Route index element={<Navigate to="/reseller/dashboard" replace />} />
+            <Route path="dashboard" element={<SuperAdminDashboard />} />
+            <Route path="customers" element={<TenantManager />} />
+            <Route path="subscriptions" element={<PlanManager />} />
+            <Route path="plans" element={<PlanManager />} />
+            <Route path="billing" element={<BillingManager />} />
+            <Route path="users" element={<TeamManager />} />
+            <Route path="branding" element={<GlobalSettings />} />
+            <Route path="settings" element={<GlobalSettings />} />
+            <Route path="domains" element={<DomainManager />} />
+            <Route path="connections" element={<ConnectionCredits />} />
+            <Route path="support" element={<SupportManager />} />
+            <Route path="audit" element={<AuditLog />} />
+          </Route>
+
+          {/* ====== SUPER ADMIN (LEGACY RESELLER ALIAS PRESERVED) ====== */}
           <Route
             path="/superadmin"
             element={
               <ProtectedRoute>
-                <SuperAdminLayout />
+                <ResellerGuard>
+                  <SuperAdminLayout />
+                </ResellerGuard>
               </ProtectedRoute>
             }
           >

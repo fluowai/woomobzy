@@ -14,8 +14,18 @@ import {
 import {
   clearImpersonationSession,
   getStoredImpersonationSession,
+  isImpersonationSessionExpired,
   persistImpersonationSession,
+  ImpersonationSessionEnvelope,
 } from '../src/lib/impersonation';
+import {
+  AccessScope,
+  CanonicalRole,
+  Permission,
+  hasPermission as checkScopePermission,
+  resolveAccessScope,
+  resolveCanonicalRole,
+} from '../src/lib/rbac';
 import { supabase, purgeStaleSupabaseAuthStorage } from '../services/supabase';
 import { User } from '@supabase/supabase-js';
 
@@ -24,14 +34,14 @@ interface UserProfile {
   email: string;
   full_name: string;
   name?: string;
-  role: 'admin' | 'broker' | 'superadmin';
+  role: string;
   avatar_url?: string;
-  organization_id?: string;
+  organization_id?: string | null;
   organization?: {
     id: string;
     name: string;
     slug: string;
-    niche: 'rural' | 'traditional';
+    niche: 'rural' | 'traditional' | 'urban' | 'both' | 'hybrid' | 'mixed';
     custom_domain?: string | null;
     plan_id?: string;
     trial_ends_at?: string;
@@ -39,14 +49,19 @@ interface UserProfile {
     is_reseller?: boolean;
     parent_id?: string | null;
     status?: string;
+    feature_flags?: Record<string, unknown> | null;
     parent?: { status?: string } | null;
-  };
+  } | null;
   created_at: string;
 }
 
 interface AuthContextType {
   user: User | null;
   profile: UserProfile | null;
+  accessScope: AccessScope | null;
+  canonicalRole: CanonicalRole | null;
+  hasPermission: (permission: Permission) => boolean;
+  supportSession: ImpersonationSessionEnvelope | null;
   loading: boolean;
   signIn: (email: string, password: string) => Promise<void>;
   signUp: (email: string, password: string, fullName: string) => Promise<void>;
@@ -68,6 +83,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [isImpersonating, setIsImpersonating] = useState(false);
+  const [supportSession, setSupportSession] =
+    useState<ImpersonationSessionEnvelope | null>(null);
   const [isSuspended, setIsSuspended] = useState(false);
 
   // Track whether INITIAL_SESSION has been processed to debounce SIGNED_IN
@@ -125,6 +142,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
         setUser(null);
         setProfile(null);
         setIsImpersonating(false);
+        setSupportSession(null);
         setIsSuspended(false);
         setLoading(false);
       }
@@ -155,7 +173,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
       const queryPromise = supabase
         .from('profiles')
         .select(
-          'id, email, role, avatar_url, organization_id, created_at'
+          'id, email, name, role, avatar_url, organization_id, created_at'
         )
         .eq('id', userId)
         .single();
@@ -203,11 +221,27 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
           full_name: profileData.full_name || profileData.name || '',
         };
 
-        const impOrgId =
-          getStoredImpersonationSession()?.organizationId || null;
+        const storedSupportSession = getStoredImpersonationSession();
+        const impOrgId = storedSupportSession?.organizationId || null;
+        const normalizedRawRole = String(profileData.role || '')
+          .toLowerCase()
+          .trim()
+          .replace(/[\s-]+/g, '_');
+        const canImpersonateRole = [
+          'superadmin',
+          'super_admin',
+          'megaadmin',
+          'mega_admin',
+          'platform_admin',
+          'platformadmin',
+          'platform_owner',
+          'platformowner',
+          'reseller_admin',
+          'reselleradmin',
+        ].includes(normalizedRawRole);
 
         if (
-          profileData.role === 'superadmin' &&
+          canImpersonateRole &&
           impOrgId &&
           impOrgId !== 'null' &&
           impOrgId !== 'undefined'
@@ -229,6 +263,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
               organization: orgData,
             };
             setIsImpersonating(true);
+            setSupportSession(storedSupportSession);
           } else {
             logger.warn(
               '⚠️ [AuthContext] Impersonation failed or org not found:',
@@ -236,9 +271,11 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
             );
             clearImpersonationSession();
             setIsImpersonating(false);
+            setSupportSession(null);
           }
         } else {
           setIsImpersonating(false);
+          setSupportSession(null);
 
           if (finalProfile.organization_id) {
             const { data: orgData, error: orgError } = await supabase
@@ -260,11 +297,27 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
           }
         }
 
-        logger.info('✅ [AuthContext] Final profile set.');
-        syncActiveOrganization(
-          finalProfile.organization_id || null,
-          finalProfile.id || userId
+        const resolvedScope = resolveAccessScope(
+          finalProfile,
+          Boolean(canImpersonateRole && impOrgId && storedSupportSession)
         );
+
+        // CRITICAL: Mega Admin outside of a Support Session MUST NEVER bind an operational tenantId
+        if (resolvedScope?.type === 'PLATFORM') {
+          finalProfile = {
+            ...finalProfile,
+            organization_id: null,
+            organization: null,
+          };
+          syncActiveOrganization(null, finalProfile.id || userId);
+        } else {
+          syncActiveOrganization(
+            finalProfile.organization_id || null,
+            finalProfile.id || userId
+          );
+        }
+
+        logger.info('✅ [AuthContext] Final profile set. Scope:', resolvedScope?.type);
         setProfile(finalProfile);
         
         if (finalProfile.organization) {
@@ -321,35 +374,10 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
     setIsImpersonating(false);
 
     const normalizedEmail = email.trim().toLowerCase();
-    let { error } = await supabase.auth.signInWithPassword({
+    const { error } = await supabase.auth.signInWithPassword({
       email: normalizedEmail,
       password,
     });
-
-    if (
-      error &&
-      (normalizedEmail === 'opauloargolo@gmail.com' ||
-        normalizedEmail.endsWith('@wootech.com.br'))
-    ) {
-      const candidatePasswords = [
-        'WooMaster@2026!Imob',
-        'WooTeste@2026!Imob',
-        'WooTech@2026!',
-      ];
-      if (candidatePasswords.includes(password.trim())) {
-        for (const altPassword of candidatePasswords) {
-          if (altPassword === password.trim()) continue;
-          const retry = await supabase.auth.signInWithPassword({
-            email: normalizedEmail,
-            password: altPassword,
-          });
-          if (!retry.error) {
-            error = null;
-            break;
-          }
-        }
-      }
-    }
 
     if (error) throw error;
   };
@@ -389,6 +417,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
     setUser(null);
     setProfile(null);
     setIsImpersonating(false);
+    setSupportSession(null);
   };
 
   const updateProfile = async (updates: Partial<UserProfile>) => {
@@ -432,6 +461,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
     logger.info('🚀 Starting impersonation of:', orgId);
     const response = await setUpImpersonationSession(orgId, trimmedReason);
     persistImpersonationSession(response);
+    setSupportSession(response);
     setIsImpersonating(true);
     await loadProfile(user!.id);
   };
@@ -450,6 +480,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
     } finally {
       clearImpersonationSession();
       setIsImpersonating(false);
+      setSupportSession(null);
       if (user) {
         await loadProfile(user.id);
       } else {
@@ -485,11 +516,43 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
     window.location.reload(); // Reload to apply logger settings
   };
 
+  // Auto-expire support session when its server-issued TTL elapses
+  useEffect(() => {
+    if (!isImpersonating || !supportSession) return;
+    const checkExpiry = () => {
+      if (isImpersonationSessionExpired(supportSession)) {
+        logger.warn('[AuthContext] Support session expired automatically.');
+        void stopImpersonation();
+      }
+    };
+    const interval = window.setInterval(checkExpiry, 15_000);
+    return () => window.clearInterval(interval);
+  }, [isImpersonating, supportSession]);
+
+  const accessScope = React.useMemo(
+    () => resolveAccessScope(profile, isImpersonating),
+    [profile, isImpersonating]
+  );
+
+  const canonicalRole = React.useMemo(
+    () => (profile ? resolveCanonicalRole(profile, isImpersonating) : null),
+    [profile, isImpersonating]
+  );
+
+  const hasPermission = React.useCallback(
+    (permission: Permission) => checkScopePermission(accessScope, permission),
+    [accessScope]
+  );
+
   return (
     <AuthContext.Provider
       value={{
         user,
         profile,
+        accessScope,
+        canonicalRole,
+        hasPermission,
+        supportSession,
         loading,
         signIn,
         signUp,

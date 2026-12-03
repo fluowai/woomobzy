@@ -1,12 +1,7 @@
 import React from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import {
-  getTenantPanelPath,
-  isMegaAdminProfile,
-  isPlatformAdminRole,
-  isPlatformOwnerRole,
-} from '../src/lib/panelNavigation';
+import { getAuthenticatedPanelPath } from '../src/lib/panelNavigation';
 import FullScreenSpinner from './FullScreenSpinner';
 
 const PUBLIC_PATHS = [
@@ -21,8 +16,14 @@ const PUBLIC_PATHS = [
   '/sites/',
   '/embreve',
   '/login',
+  '/auth',
   '/register',
   '/impersonate',
+  '/privacy',
+  '/terms',
+  '/assinatura/',
+  '/onboarding',
+  '/setup-whitelabel',
 ];
 
 export function isPublicPath(path: string): boolean {
@@ -31,53 +32,67 @@ export function isPublicPath(path: string): boolean {
   );
 }
 
+/**
+ * Global Scope Router Guard.
+ * Enforces strict separation between PLATFORM (Mega Admin), RESELLER (White Label),
+ * and TENANT (Operational Real Estate) unless an audited Support Session is active.
+ */
 const SuperAdminGuard: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
-  const { profile, isImpersonating, loading } = useAuth();
+  const { profile, accessScope, isImpersonating, loading } = useAuth();
   const location = useLocation();
 
   if (loading) return <FullScreenSpinner />;
+  if (!profile || !accessScope) return <>{children}</>;
 
-  const role = (profile?.role || '').toLowerCase();
-  const isSuperAdmin = isPlatformAdminRole(role) || isPlatformOwnerRole(role);
+  const path = location.pathname;
+  if (isPublicPath(path)) return <>{children}</>;
 
-  if (isSuperAdmin && !isImpersonating) {
-    const path = location.pathname;
-    const isCurrentPathPublic = isPublicPath(path);
-    const isMegaAdmin =
-      isMegaAdminProfile(profile) ||
-      (isPlatformOwnerRole(role) && !profile?.organization?.is_reseller);
-
-    // SuperAdmin e MegaAdmin têm acesso livre a todos os painéis (/megaadmin, /woo-control, /superadmin, /urban, /rural)
-    const isAllowedAdminPath =
+  // 1. PLATFORM (Mega Admin) without active Support Session:
+  //    MUST stay inside /platform, /megaadmin, or /woo-control.
+  //    NEVER enters operational /urban, /rural, or /app directly.
+  if (accessScope.type === 'PLATFORM' && !isImpersonating) {
+    const isAllowedPlatformPath =
+      path.startsWith('/platform') ||
       path.startsWith('/megaadmin') ||
-      path.startsWith('/woo-control') ||
-      path.startsWith('/superadmin') ||
-      path.startsWith('/urban') ||
-      path.startsWith('/rural');
+      path.startsWith('/woo-control');
 
-    if (
-      !isCurrentPathPublic &&
-      !isAllowedAdminPath &&
-      path !== '/login' &&
-      path !== '/impersonate'
-    ) {
-      if (isMegaAdmin) {
-        return (
-          <Navigate
-            to={isPlatformOwnerRole(role) ? '/woo-control' : '/megaadmin'}
-            replace
-          />
-        );
-      }
-      return <Navigate to="/superadmin" replace />;
+    if (!isAllowedPlatformPath) {
+      return <Navigate to={getAuthenticatedPanelPath(profile, false)} replace />;
     }
-  } else if (profile && !isSuperAdmin && !isImpersonating) {
-    const path = location.pathname;
-    if (path.startsWith('/megaadmin') || path.startsWith('/superadmin')) {
-      const target = getTenantPanelPath(profile);
-      return <Navigate to={target} replace />;
+    return <>{children}</>;
+  }
+
+  // 2. RESELLER (White Label Admin) without active Support Session:
+  //    MUST stay inside /reseller or /superadmin.
+  if (accessScope.type === 'RESELLER' && !isImpersonating) {
+    const isAllowedResellerPath =
+      path.startsWith('/reseller') || path.startsWith('/superadmin');
+
+    if (!isAllowedResellerPath) {
+      return <Navigate to="/reseller/dashboard" replace />;
+    }
+    return <>{children}</>;
+  }
+
+  // 3. TENANT (or Support Session into a Tenant):
+  //    NEVER accesses /platform, /megaadmin, /reseller, /superadmin, or /woo-control.
+  if (accessScope.type === 'TENANT') {
+    const isAdminOnlyPath =
+      path.startsWith('/platform') ||
+      path.startsWith('/megaadmin') ||
+      path.startsWith('/reseller') ||
+      path.startsWith('/superadmin') ||
+      path.startsWith('/woo-control');
+
+    if (isAdminOnlyPath) {
+      return (
+        <Navigate
+          to={getAuthenticatedPanelPath(profile, isImpersonating)}
+          replace
+        />
+      );
     }
   }
 

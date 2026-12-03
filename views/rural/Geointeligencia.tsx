@@ -75,7 +75,7 @@ const Geointeligencia: React.FC = () => {
       name: 'SIGEF / INCRA (Certificado)',
       url: 'https://acervofundiario.incra.gov.br/i3geo/ogc.php',
       layer: 'certificada_sigef_particular',
-      active: true,
+      active: false,
       icon: Map,
       color: 'text-emerald-600',
     },

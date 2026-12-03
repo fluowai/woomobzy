@@ -145,17 +145,11 @@ export const PortalLayout: React.FC = () => {
 
         {/* Right: Notifications & User dropdown */}
         <div className="flex items-center gap-3">
-          <div className="hidden sm:flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] text-xs font-medium text-[#526071]">
-            <Building2 size={13} className="text-[#FF6A00]" />
-            <span>Urbano</span>
-          </div>
-
           <button
-            className="relative flex h-9 w-9 items-center justify-center rounded-lg border border-[#E5E7EB] text-[#526071] hover:bg-gray-50 hover:text-[#182230] transition cursor-pointer"
+            className="relative flex h-9 w-9 items-center justify-center rounded-lg border border-[#E2E8F0] text-[#64748B] hover:bg-[#F8FAFC] hover:text-[#0F172A] transition-colors cursor-pointer"
             aria-label="Notificações"
           >
             <Bell size={16} />
-            <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-[#FF6A00]" />
           </button>
 
           {/* User Menu */}

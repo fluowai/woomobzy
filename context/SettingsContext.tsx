@@ -26,17 +26,9 @@ const SettingsContext = createContext<SettingsContextType | undefined>(
   undefined
 );
 
-const LEGACY_ORANGE_COLORS = new Set([
-  '#ff6b00',
-  '#f97316',
-  '#ea580c',
-  '#ff6600',
-]);
 const normalizeBrandColor = (color?: string | null) => {
   if (!color) return DEFAULT_SITE_SETTINGS.primaryColor;
-  return LEGACY_ORANGE_COLORS.has(color.trim().toLowerCase())
-    ? DEFAULT_SITE_SETTINGS.primaryColor
-    : color;
+  return color;
 };
 
 const sanitizeClientIntegrations = (
@@ -79,7 +71,8 @@ export const SettingsProvider: React.FC<{
 
   const authContext = useAuth();
   const platformTenant = useContext(PlatformTenantContext);
-  const profileOrgId = authContext?.profile?.organization_id;
+  const isPlatformAdmin = authContext?.accessScope?.type === 'PLATFORM';
+  const profileOrgId = isPlatformAdmin ? null : authContext?.profile?.organization_id;
   const authLoading = authContext?.loading || false;
 
   const loadSettings = useCallback(async () => {
@@ -165,9 +158,16 @@ export const SettingsProvider: React.FC<{
     loadSettings();
   }, [loadSettings]);
 
-  // Apply settings to CSS variables whenever settings change
+  // Apply brand primary color ONLY for non-platform public/tenant customization.
+  // Mega Admin (PLATFORM scope) ALWAYS preserves institutional WooMobzy tokens and Inter typography.
   useEffect(() => {
     const root = document.documentElement;
+    if (isPlatformAdmin) {
+      root.style.removeProperty('--color-primary');
+      root.style.removeProperty('--color-accent');
+      root.style.removeProperty('--font-sans');
+      return;
+    }
 
     const hexToRgb = (hex: string): string | null => {
       const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
@@ -175,28 +175,16 @@ export const SettingsProvider: React.FC<{
       return `${parseInt(result[1], 16)}, ${parseInt(result[2], 16)}, ${parseInt(result[3], 16)}`;
     };
 
-    if (settings.primaryColor) {
+    if (settings.primaryColor && settings.primaryColor !== '#16A34A') {
       root.style.setProperty('--color-primary', settings.primaryColor);
       const rgb = hexToRgb(settings.primaryColor);
       if (rgb) {
         root.style.setProperty('--color-primary-alpha-10', `rgba(${rgb}, 0.1)`);
-        root.style.setProperty(
-          '--color-primary-alpha-15',
-          `rgba(${rgb}, 0.15)`
-        );
+        root.style.setProperty('--color-primary-alpha-15', `rgba(${rgb}, 0.15)`);
         root.style.setProperty('--color-primary-alpha-20', `rgba(${rgb}, 0.2)`);
       }
     }
-    if (settings.secondaryColor) {
-      root.style.setProperty('--color-accent', settings.secondaryColor);
-    }
-    if (settings.fontFamily) {
-      root.style.setProperty(
-        '--font-sans',
-        `'${settings.fontFamily}', system-ui, sans-serif`
-      );
-    }
-  }, [settings]);
+  }, [settings.primaryColor, isPlatformAdmin]);
 
   const updateSettings = async (newSettings: SiteSettings) => {
     setSettings(newSettings);

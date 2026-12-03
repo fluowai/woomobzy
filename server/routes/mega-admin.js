@@ -1,6 +1,8 @@
 import express from 'express';
 import { createClient } from '@supabase/supabase-js';
-import { verifyMegaAdmin } from '../middleware/auth.js';
+import { verifyMegaAdmin, verifyResellerAdmin } from '../middleware/auth.js';
+import { isMinioConfigured } from '../lib/minio-storage.js';
+import { resolveTenantModality } from '../lib/rbac.js';
 import { getSupabaseServer } from '../lib/supabase-server.js';
 import {
   deleteOrganizationsWithDirectDb,
@@ -589,6 +591,306 @@ router.get('/stats', verifyMegaAdmin, async (req, res) => {
     });
   } catch (error) {
     console.error('[MegaAdmin] Error fetching stats:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// GET /api/mega/dashboard-metrics — Indicadores SaaS reais para o Mega Admin
+router.get('/dashboard-metrics', verifyMegaAdmin, async (req, res) => {
+  try {
+    const periodDays = Math.min(Math.max(Number(req.query.days) || 180, 7), 365);
+    const planFilter = String(req.query.planId || '').trim();
+    const resellerFilter = String(req.query.resellerId || '').trim();
+    const statusFilter = String(req.query.status || '').trim().toLowerCase();
+    const originFilter = String(req.query.origin || '').trim().toLowerCase();
+    const modalityFilter = String(req.query.modality || '').trim().toUpperCase();
+
+    const [
+      orgsRes,
+      plansRes,
+      usersCountRes,
+      auditRes,
+    ] = await Promise.all([
+      supabase
+        .from('organizations')
+        .select('id, name, slug, status, is_reseller, parent_id, plan_id, niche, subscription_status, trial_ends_at, created_at')
+        .order('created_at', { ascending: false }),
+      supabase.from('plans').select('id, name, price_monthly, price_yearly'),
+      supabase.from('profiles').select('id', { count: 'exact', head: true }),
+      supabase
+        .from('audit_logs')
+        .select('id, action, actor_id, details, created_at')
+        .order('created_at', { ascending: false })
+        .limit(12),
+    ]);
+
+    const allOrgs = orgsRes.data || [];
+    const plans = plansRes.data || [];
+    const planMap = new Map(plans.map((p) => [p.id, p]));
+
+    const resellers = allOrgs.filter((o) => Boolean(o.is_reseller));
+    const resellerMap = new Map(resellers.map((r) => [r.id, r]));
+    let clients = allOrgs.filter((o) => !o.is_reseller);
+
+    // Apply requested filters on real dataset
+    if (planFilter) {
+      clients = clients.filter((c) => c.plan_id === planFilter);
+    }
+    if (resellerFilter) {
+      clients = clients.filter((c) => c.parent_id === resellerFilter);
+    }
+    if (statusFilter) {
+      clients = clients.filter(
+        (c) => String(c.subscription_status || c.status || '').toLowerCase() === statusFilter
+      );
+    }
+    if (originFilter === 'direct') {
+      clients = clients.filter((c) => !c.parent_id);
+    } else if (originFilter === 'reseller') {
+      clients = clients.filter((c) => Boolean(c.parent_id));
+    }
+    if (['URBAN', 'RURAL', 'MIXED'].includes(modalityFilter)) {
+      clients = clients.filter((c) => resolveTenantModality(c) === modalityFilter);
+    }
+
+    const activeClients = clients.filter((c) => String(c.status || '').toLowerCase() === 'active');
+    const activeResellers = resellers.filter((r) => String(r.status || '').toLowerCase() === 'active');
+    const trialClients = clients.filter(
+      (c) =>
+        String(c.subscription_status || '').toLowerCase() === 'trial' ||
+        (c.trial_ends_at && new Date(c.trial_ends_at).getTime() > Date.now())
+    );
+    const overdueClients = clients.filter(
+      (c) => String(c.subscription_status || '').toLowerCase() === 'payment_required'
+    );
+    const suspendedClients = clients.filter(
+      (c) =>
+        String(c.status || '').toLowerCase() === 'suspended' ||
+        String(c.subscription_status || '').toLowerCase() === 'suspended'
+    );
+
+    const activeSubscriptions = activeClients.filter(
+      (c) => c.plan_id && planMap.has(c.plan_id)
+    );
+
+    const mrr = activeSubscriptions.reduce((acc, org) => {
+      const plan = planMap.get(org.plan_id);
+      return acc + (Number(plan?.price_monthly) || 0);
+    }, 0);
+    const arr = mrr * 12;
+
+    const cutoffMs = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    const newSubscriptionsLast30d = clients.filter(
+      (c) => c.created_at && new Date(c.created_at).getTime() >= cutoffMs
+    ).length;
+
+    // 6-month MRR & client growth series from real organizations
+    const MONTHS = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+    const now = new Date();
+    const monthsCount = Math.min(Math.max(Math.round(periodDays / 30), 3), 12);
+    const revenueSeries = Array.from({ length: monthsCount }, (_, idx) => {
+      const d = new Date(now.getFullYear(), now.getMonth() - (monthsCount - 1 - idx), 1);
+      const endOfMonth = new Date(d.getFullYear(), d.getMonth() + 1, 0, 23, 59, 59);
+      const activeAtMonth = clients.filter((c) => {
+        if (!c.created_at) return false;
+        const created = new Date(c.created_at);
+        return created <= endOfMonth && String(c.status || '').toLowerCase() === 'active';
+      });
+      const monthMrr = activeAtMonth.reduce((sum, c) => {
+        const p = c.plan_id ? planMap.get(c.plan_id) : null;
+        return sum + (Number(p?.price_monthly) || 0);
+      }, 0);
+      const newInMonth = clients.filter((c) => {
+        if (!c.created_at) return false;
+        const created = new Date(c.created_at);
+        return created.getFullYear() === d.getFullYear() && created.getMonth() === d.getMonth();
+      }).length;
+      return {
+        month: `${MONTHS[d.getMonth()]}/${String(d.getFullYear()).slice(2)}`,
+        mrr: monthMrr,
+        newClients: newInMonth,
+        totalActive: activeAtMonth.length,
+      };
+    });
+
+    // Modality distribution
+    const modalityCounts = { URBAN: 0, RURAL: 0, MIXED: 0 };
+    clients.forEach((c) => {
+      const m = resolveTenantModality(c);
+      modalityCounts[m] = (modalityCounts[m] || 0) + 1;
+    });
+
+    // Origin distribution
+    const directCount = clients.filter((c) => !c.parent_id).length;
+    const resellerClientCount = clients.length - directCount;
+
+    // Plan distribution
+    const planCounts = {};
+    clients.forEach((c) => {
+      const name = (c.plan_id && planMap.get(c.plan_id)?.name) || 'Sem plano';
+      planCounts[name] = (planCounts[name] || 0) + 1;
+    });
+
+    // Real Platform Health Check
+    let dbHealthy = !orgsRes.error;
+    let storageHealthy = false;
+    try {
+      storageHealthy = isMinioConfigured();
+    } catch {
+      storageHealthy = false;
+    }
+    let whatsappStatus = 'not_configured';
+    const wahaUrl = process.env.WAHA_DEFAULT_URL || '';
+    if (wahaUrl) {
+      try {
+        const resp = await fetch(`${wahaUrl.replace(/\/$/, '')}/api/sessions`, {
+          headers: process.env.WAHA_API_KEY ? { 'X-Api-Key': process.env.WAHA_API_KEY } : {},
+          signal: AbortSignal.timeout(2000),
+        });
+        whatsappStatus = resp.ok ? 'operational' : 'degraded';
+      } catch {
+        whatsappStatus = 'offline';
+      }
+    }
+
+    const platformHealth = [
+      { id: 'api', name: 'API principal', status: 'operational', detail: `Uptime ${Math.floor(process.uptime() / 60)} min` },
+      { id: 'database', name: 'Banco de dados', status: dbHealthy ? 'operational' : 'degraded', detail: dbHealthy ? 'Conectado' : 'Erro de consulta' },
+      { id: 'storage', name: 'Storage de mídia', status: storageHealthy ? 'operational' : 'not_configured', detail: storageHealthy ? 'MinIO ativo' : 'Não configurado' },
+      { id: 'whatsapp', name: 'Serviços WhatsApp', status: whatsappStatus, detail: whatsappStatus === 'operational' ? 'WAHA conectado' : whatsappStatus === 'not_configured' ? 'Não configurado' : 'Indisponível' },
+    ];
+
+    const recentClients = clients.slice(0, 10).map((c) => ({
+      id: c.id,
+      name: c.name,
+      slug: c.slug,
+      origin: c.parent_id ? 'Revenda' : 'Cliente direto',
+      resellerName: c.parent_id ? resellerMap.get(c.parent_id)?.name || 'Revenda' : null,
+      planName: (c.plan_id && planMap.get(c.plan_id)?.name) || 'Sem plano',
+      modality: resolveTenantModality(c),
+      status: c.status || 'active',
+      subscriptionStatus: c.subscription_status || c.status || 'active',
+      createdAt: c.created_at,
+    }));
+
+    const recentResellers = resellers.slice(0, 6).map((r) => ({
+      id: r.id,
+      name: r.name,
+      slug: r.slug,
+      status: r.status || 'active',
+      clientCount: allOrgs.filter((o) => o.parent_id === r.id).length,
+      createdAt: r.created_at,
+    }));
+
+    res.json({
+      success: true,
+      kpis: {
+        mrr,
+        arr,
+        totalClients: clients.length,
+        activeClients: activeClients.length,
+        activeResellers: activeResellers.length,
+        totalResellers: resellers.length,
+        activeSubscriptions: activeSubscriptions.length,
+        trialClients: trialClients.length,
+        activeUsers: usersCountRes.count || 0,
+        overdueClients: overdueClients.length,
+        suspendedClients: suspendedClients.length,
+        newSubscriptionsLast30d,
+      },
+      revenueSeries,
+      modalityDistribution: [
+        { name: 'Urbana', key: 'URBAN', value: modalityCounts.URBAN },
+        { name: 'Rural', key: 'RURAL', value: modalityCounts.RURAL },
+        { name: 'Mista', key: 'MIXED', value: modalityCounts.MIXED },
+      ],
+      originDistribution: [
+        { name: 'Clientes diretos', value: directCount },
+        { name: 'Via revendas', value: resellerClientCount },
+      ],
+      planDistribution: Object.entries(planCounts).map(([name, value]) => ({ name, value })),
+      platformHealth,
+      recentClients,
+      recentResellers,
+      recentAudit: auditRes.data || [],
+      filters: {
+        plans: plans.map((p) => ({ id: p.id, name: p.name })),
+        resellers: resellers.map((r) => ({ id: r.id, name: r.name })),
+      },
+    });
+  } catch (error) {
+    console.error('[MegaAdmin] Error fetching dashboard metrics:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// GET /api/mega/reseller-metrics — Indicadores reais estritamente escopados à revenda autenticada
+router.get('/reseller-metrics', verifyResellerAdmin, async (req, res) => {
+  try {
+    const resellerId = req.accessScope.resellerId;
+    const [clientsRes, plansRes] = await Promise.all([
+      supabase
+        .from('organizations')
+        .select('id, name, slug, status, plan_id, niche, subscription_status, trial_ends_at, created_at')
+        .eq('parent_id', resellerId)
+        .eq('is_reseller', false)
+        .order('created_at', { ascending: false }),
+      supabase.from('plans').select('id, name, price_monthly'),
+    ]);
+
+    const clients = clientsRes.data || [];
+    const planMap = new Map((plansRes.data || []).map((p) => [p.id, p]));
+
+    const activeClients = clients.filter((c) => String(c.status || '').toLowerCase() === 'active');
+    const trialClients = clients.filter(
+      (c) =>
+        String(c.subscription_status || '').toLowerCase() === 'trial' ||
+        (c.trial_ends_at && new Date(c.trial_ends_at).getTime() > Date.now())
+    );
+    const overdueClients = clients.filter(
+      (c) => String(c.subscription_status || '').toLowerCase() === 'payment_required'
+    );
+    const suspendedClients = clients.filter(
+      (c) =>
+        String(c.status || '').toLowerCase() === 'suspended' ||
+        String(c.subscription_status || '').toLowerCase() === 'suspended'
+    );
+
+    const mrr = activeClients.reduce((sum, c) => {
+      const p = c.plan_id ? planMap.get(c.plan_id) : null;
+      return sum + (Number(p?.price_monthly) || 0);
+    }, 0);
+
+    const modalityCounts = { URBAN: 0, RURAL: 0, MIXED: 0 };
+    clients.forEach((c) => {
+      const m = resolveTenantModality(c);
+      modalityCounts[m] = (modalityCounts[m] || 0) + 1;
+    });
+
+    res.json({
+      success: true,
+      kpis: {
+        totalClients: clients.length,
+        activeClients: activeClients.length,
+        trialClients: trialClients.length,
+        overdueClients: overdueClients.length,
+        suspendedClients: suspendedClients.length,
+        mrr,
+      },
+      modalityDistribution: modalityCounts,
+      recentClients: clients.slice(0, 10).map((c) => ({
+        id: c.id,
+        name: c.name,
+        slug: c.slug,
+        planName: (c.plan_id && planMap.get(c.plan_id)?.name) || 'Sem plano',
+        modality: resolveTenantModality(c),
+        status: c.status || 'active',
+        subscriptionStatus: c.subscription_status || c.status || 'active',
+        createdAt: c.created_at,
+      })),
+    });
+  } catch (error) {
+    console.error('[Reseller] Error fetching reseller metrics:', error);
     res.status(500).json({ error: error.message });
   }
 });

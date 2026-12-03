@@ -89,6 +89,7 @@ services:
       WAHA_DEFAULT_URL: 'http://waha:3000'
       WAHA_API_KEY: '${WAHA_API_KEY}'
       WAHA_WEBHOOK_SECRET: '${WAHA_WEBHOOK_SECRET}'
+      WHATSAPP_WS_JWT_SECRET: '${WHATSAPP_WS_JWT_SECRET:-${SUPABASE_JWT_SECRET}}'
       WHATSAPP_WEBHOOK_URL: 'http://api:3002'
       WHATSAPP_AI_AUTOMATION: 'true'
       # Microserviços internos
@@ -126,12 +127,9 @@ services:
       TRAEFIK_FRONTEND_SERVICE: 'wooimob_frontend@docker'
       TRAEFIK_API_SERVICE: 'wooimob_api@docker'
     depends_on:
-      waha:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      rabbitmq:
-        condition: service_healthy
+      - waha
+      - redis
+      - rabbitmq
     volumes:
       - imobzy_traefik_dynamic:/app/traefik/dynamic
     networks:
@@ -140,6 +138,11 @@ services:
     labels:
       - 'traefik.enable=true'
       - 'traefik.docker.network=woopanel1'
+      - 'traefik.http.routers.wooimob_whatsapp_ws.rule=Host(`wooimob.wootech.com.br`) && PathPrefix(`/api/whatsapp/ws`)'
+      - 'traefik.http.routers.wooimob_whatsapp_ws.entrypoints=websecure'
+      - 'traefik.http.routers.wooimob_whatsapp_ws.tls.certresolver=letsencryptresolver'
+      - 'traefik.http.routers.wooimob_whatsapp_ws.priority=20'
+      - 'traefik.http.routers.wooimob_whatsapp_ws.service=wooimob_api'
       - 'traefik.http.routers.wooimob_api.rule=Host(`wooimob.wootech.com.br`) && PathPrefix(`/api`)'
       - 'traefik.http.routers.wooimob_api.entrypoints=websecure'
       - 'traefik.http.routers.wooimob_api.tls.certresolver=letsencryptresolver'
@@ -188,7 +191,7 @@ services:
         max-size: '50m'
         max-file: '3'
     healthcheck:
-      test: ['CMD-SHELL', 'wget --no-verbose --tries=1 --spider http://127.0.0.1:3000/api/sessions || exit 1']
+      test: ['CMD-SHELL', 'wget -q --spider http://127.0.0.1:3000/ping || exit 1']
       interval: 30s
       timeout: 10s
       retries: 5
@@ -290,3 +293,4 @@ networks:
     external: true
   wooimob_internal:
     driver: bridge
+

@@ -1,3 +1,11 @@
+import {
+  AccessScope,
+  CanonicalRole,
+  getRoleDisplayName,
+  getScopeHeaderTitle,
+  resolveCanonicalRole,
+} from './rbac';
+
 export type UserProfileRole =
   | 'platform_owner'
   | 'platform_admin'
@@ -14,7 +22,9 @@ export type NavigationContext =
   | 'urban'
   | 'rural'
   | 'superadmin'
+  | 'reseller'
   | 'megaadmin'
+  | 'platform'
   | 'woocontrol'
   | 'portal';
 
@@ -30,55 +40,288 @@ export interface NavigationItem {
   label: string;
   path: string;
   iconName: string;
+  group?: string;
   exact?: boolean;
   children?: NavigationSubItem[];
   badge?: string | number;
 }
 
-export function normalizeProfileRole(role?: string | null): UserProfileRole {
-  const r = String(role || '').toLowerCase().trim().replace(/[\s-]/g, '_');
+export function normalizeProfileRole(
+  role?: string | null,
+  isResellerOrg = false
+): UserProfileRole {
+  const r = String(role || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[\s-]+/g, '_');
+
   if (r === 'platform_owner' || r === 'platformowner') return 'platform_owner';
-  if (r === 'platform_admin' || r === 'platformadmin' || r === 'megaadmin' || r === 'mega_admin') return 'platform_admin';
-  if (r === 'superadmin' || r === 'super_admin' || r === 'reseller_admin' || r === 'reselleradmin') return 'superadmin';
-  if (r === 'admin' || r === 'administrator' || r === 'gestor') return 'admin';
-  if (r === 'gerente' || r === 'manager' || r === 'commercialmanager') return 'gerente';
-  if (r === 'broker' || r === 'corretor' || r === 'agent') return 'broker';
-  if (r === 'assistente' || r === 'assistant' || r === 'atendente') return 'assistente';
+  if (
+    r === 'platform_admin' ||
+    r === 'platformadmin' ||
+    r === 'megaadmin' ||
+    r === 'mega_admin'
+  ) {
+    return isResellerOrg ? 'reseller_admin' : 'platform_admin';
+  }
+  if (r === 'reseller_admin' || r === 'reselleradmin' || r === 'master_reseller_admin') {
+    return 'reseller_admin';
+  }
+  if (r === 'superadmin' || r === 'super_admin') {
+    // CRITICAL FIX: superadmin without is_reseller is Platform Admin (MEGA_ADMIN), NOT Reseller!
+    return isResellerOrg ? 'reseller_admin' : 'platform_admin';
+  }
+  if (r === 'admin' || r === 'administrator' || r === 'tenant_admin' || r === 'gestor') {
+    return 'admin';
+  }
+  if (r === 'gerente' || r === 'manager' || r === 'commercialmanager' || r === 'supervisor') {
+    return 'gerente';
+  }
+  if (r === 'broker' || r === 'corretor') return 'broker';
+  if (r === 'assistente' || r === 'assistant' || r === 'atendente' || r === 'agent') {
+    return 'assistente';
+  }
   return 'user';
 }
 
 export function getProfileDisplayTitle(
   role?: string | null,
   context: NavigationContext = 'urban',
-  organizationName?: string | null
+  organizationName?: string | null,
+  scope?: AccessScope | null
 ): string {
-  const normalizedRole = normalizeProfileRole(role);
-  switch (normalizedRole) {
-    case 'platform_owner':
-      return 'Master (Woo Control)';
-    case 'platform_admin':
-      return 'Mega Admin Global';
-    case 'superadmin':
-      return 'Revenda White Label';
-    case 'admin':
-      return context === 'rural' ? 'Admin da imobiliária • Rural' : 'Admin da imobiliária • Urbano';
-    case 'gerente':
-      return 'Gerente Comercial';
-    case 'broker':
-      return 'Corretor';
-    case 'assistente':
-      return 'Atendente';
-    case 'user':
-    case 'customer_user':
-      return 'Usuário autenticado';
-    default:
-      return organizationName || 'Wootech CRM';
+  if (scope) {
+    return getScopeHeaderTitle(scope, organizationName);
   }
+  if (context === 'megaadmin' || context === 'platform') {
+    return 'Administração da plataforma';
+  }
+  if (context === 'woocontrol') {
+    return 'Woo Control • Plataforma';
+  }
+  if (context === 'superadmin' || context === 'reseller') {
+    return organizationName
+      ? `Revenda White Label • ${organizationName}`
+      : 'Revenda White Label';
+  }
+  const canonical: CanonicalRole = resolveCanonicalRole({
+    role,
+    organization: { name: organizationName },
+  });
+  return organizationName || getRoleDisplayName(canonical);
 }
 
 /**
- * Retorna os itens de navegação canônicos para cada perfil e contexto,
- * respeitando estritamente a ordem e agrupamentos do documento de requisitos.
+ * Definitive Mega Admin Navigation — Strictly SaaS Platform Administration.
+ * ZERO real estate operational items (no imóveis, arrendamentos, funil imobiliário, etc.).
+ */
+export function getPlatformNavigation(): NavigationItem[] {
+  return [
+    // Grupo: Plataforma
+    {
+      id: 'overview',
+      group: 'Plataforma',
+      label: 'Visão geral',
+      path: '/platform/dashboard',
+      iconName: 'LayoutDashboard',
+      exact: true,
+    },
+    {
+      id: 'direct-clients',
+      group: 'Plataforma',
+      label: 'Clientes finais',
+      path: '/platform/tenants',
+      iconName: 'Building2',
+      children: [
+        { id: 'all-tenants', label: 'Todas as imobiliárias', path: '/platform/tenants', exact: true },
+        { id: 'direct', label: 'Clientes diretos', path: '/platform/direct-clients' },
+      ],
+    },
+    {
+      id: 'resellers',
+      group: 'Plataforma',
+      label: 'Revendas White Label',
+      path: '/platform/resellers',
+      iconName: 'Network',
+    },
+
+    // Grupo: Comercial SaaS
+    {
+      id: 'plans',
+      group: 'Comercial SaaS',
+      label: 'Planos e módulos',
+      path: '/platform/plans',
+      iconName: 'Layers',
+      children: [
+        { id: 'plans-list', label: 'Planos SaaS', path: '/platform/plans', exact: true },
+        { id: 'modules', label: 'Módulos e recursos', path: '/platform/modules' },
+      ],
+    },
+    {
+      id: 'subscriptions',
+      group: 'Comercial SaaS',
+      label: 'Assinaturas',
+      path: '/platform/subscriptions',
+      iconName: 'CreditCard',
+    },
+
+    // Grupo: Financeiro SaaS
+    {
+      id: 'billing',
+      group: 'Financeiro SaaS',
+      label: 'Financeiro SaaS',
+      path: '/platform/billing',
+      iconName: 'DollarSign',
+    },
+
+    // Grupo: Administração
+    {
+      id: 'users',
+      group: 'Administração',
+      label: 'Usuários administrativos',
+      path: '/platform/users',
+      iconName: 'Users',
+    },
+    {
+      id: 'domains',
+      group: 'Administração',
+      label: 'Domínios e SSL',
+      path: '/platform/domains',
+      iconName: 'Globe',
+    },
+    {
+      id: 'settings',
+      group: 'Administração',
+      label: 'Configurações globais',
+      path: '/platform/settings',
+      iconName: 'Settings',
+    },
+
+    // Grupo: Tecnologia
+    {
+      id: 'integrations',
+      group: 'Tecnologia',
+      label: 'Integrações e APIs',
+      path: '/platform/integrations',
+      iconName: 'Plug',
+      children: [
+        { id: 'connections', label: 'Conexões WhatsApp', path: '/platform/integrations', exact: true },
+        { id: 'ai-credits', label: 'Créditos e Serviços IA', path: '/platform/ai-credits' },
+        { id: 'importer', label: 'Importador Inteligente', path: '/platform/importer' },
+      ],
+    },
+    {
+      id: 'infrastructure',
+      group: 'Tecnologia',
+      label: 'Infraestrutura',
+      path: '/platform/infrastructure',
+      iconName: 'Activity',
+      children: [
+        { id: 'monitoring', label: 'Saúde dos serviços', path: '/platform/infrastructure', exact: true },
+        { id: 'analytics', label: 'Indicadores globais', path: '/platform/analytics' },
+        { id: 'storage', label: 'Consumo de Storage', path: '/platform/storage' },
+      ],
+    },
+
+    // Grupo: Suporte e segurança
+    {
+      id: 'support',
+      group: 'Suporte e segurança',
+      label: 'Suporte',
+      path: '/platform/support',
+      iconName: 'HelpCircle',
+    },
+    {
+      id: 'audit',
+      group: 'Suporte e segurança',
+      label: 'Auditoria e segurança',
+      path: '/platform/audit',
+      iconName: 'ShieldCheck',
+    },
+  ];
+}
+
+/**
+ * Definitive White Label Reseller Navigation — Strictly scoped to own customers & branding.
+ */
+export function getResellerNavigation(): NavigationItem[] {
+  return [
+    {
+      id: 'overview',
+      group: 'Operação da revenda',
+      label: 'Visão geral',
+      path: '/reseller/dashboard',
+      iconName: 'LayoutDashboard',
+      exact: true,
+    },
+    {
+      id: 'customers',
+      group: 'Operação da revenda',
+      label: 'Meus clientes',
+      path: '/reseller/customers',
+      iconName: 'Building2',
+    },
+    {
+      id: 'subscriptions',
+      group: 'Comercial',
+      label: 'Planos autorizados',
+      path: '/reseller/plans',
+      iconName: 'CreditCard',
+    },
+    {
+      id: 'billing',
+      group: 'Comercial',
+      label: 'Financeiro',
+      path: '/reseller/billing',
+      iconName: 'DollarSign',
+    },
+    {
+      id: 'users',
+      group: 'Administração',
+      label: 'Usuários',
+      path: '/reseller/users',
+      iconName: 'Users',
+    },
+    {
+      id: 'branding',
+      group: 'Administração',
+      label: 'Identidade visual',
+      path: '/reseller/branding',
+      iconName: 'Palette',
+    },
+    {
+      id: 'domains',
+      group: 'Administração',
+      label: 'Domínios',
+      path: '/reseller/domains',
+      iconName: 'Globe',
+    },
+    {
+      id: 'connections',
+      group: 'Administração',
+      label: 'Conexões e canais',
+      path: '/reseller/connections',
+      iconName: 'Plug',
+    },
+    {
+      id: 'support',
+      group: 'Atendimento',
+      label: 'Suporte',
+      path: '/reseller/support',
+      iconName: 'HelpCircle',
+    },
+    {
+      id: 'audit',
+      group: 'Atendimento',
+      label: 'Auditoria',
+      path: '/reseller/audit',
+      iconName: 'ScrollText',
+    },
+  ];
+}
+
+/**
+ * Retorna os itens de navegação canônicos para cada perfil e contexto.
  */
 export function getNavigationForProfile(
   role?: string | null,
@@ -86,30 +329,31 @@ export function getNavigationForProfile(
   options?: {
     isRural?: boolean;
     hasHybridAccess?: boolean;
+    isResellerOrg?: boolean;
   }
 ): NavigationItem[] {
-  const normalizedRole = normalizeProfileRole(role);
-  const prefix = context === 'rural' ? '/rural' : '/urban';
-  const propLabel = context === 'rural' ? 'Propriedades' : 'Imóveis';
-  const propIcon = context === 'rural' ? 'Trees' : 'Building2';
+  // 1. Platform / Mega Admin context — ALWAYS returns Platform Navigation
+  if (context === 'megaadmin' || context === 'platform') {
+    return getPlatformNavigation();
+  }
 
-  // 1. Master (PLATFORM_OWNER, /woo-control)
-  if (normalizedRole === 'platform_owner' && context === 'woocontrol') {
+  // 2. Reseller / SuperAdmin context — ALWAYS returns Reseller Navigation
+  if (context === 'superadmin' || context === 'reseller') {
+    return getResellerNavigation();
+  }
+
+  // 3. Woo Control context
+  if (context === 'woocontrol') {
     return [
-      {
-        id: 'overview',
-        label: 'Visão geral',
-        path: '/woo-control',
-        iconName: 'Activity',
-        exact: true,
-      },
+      { id: 'overview', group: 'Plataforma', label: 'Visão geral', path: '/woo-control', iconName: 'Activity', exact: true },
       {
         id: 'network',
+        group: 'Rede',
         label: 'Rede e licenças',
         path: '/woo-control/resellers',
         iconName: 'Network',
         children: [
-          { id: 'resellers', label: 'Revendas Whitelabel', path: '/woo-control/resellers' },
+          { id: 'resellers', label: 'Revendas White Label', path: '/woo-control/resellers' },
           { id: 'customers', label: 'Clientes Imobiliárias', path: '/woo-control/customers' },
           { id: 'products', label: 'Produtos & Planos', path: '/woo-control/products' },
           { id: 'licensing', label: 'Licenciamento', path: '/woo-control/licensing' },
@@ -117,6 +361,7 @@ export function getNavigationForProfile(
       },
       {
         id: 'infrastructure',
+        group: 'Tecnologia',
         label: 'Infraestrutura',
         path: '/woo-control/deployments',
         iconName: 'Server',
@@ -129,6 +374,7 @@ export function getNavigationForProfile(
       },
       {
         id: 'operations',
+        group: 'Operação',
         label: 'Operação e suporte',
         path: '/woo-control/support',
         iconName: 'Headset',
@@ -137,14 +383,10 @@ export function getNavigationForProfile(
           { id: 'academy', label: 'Academia', path: '/woo-control/academy' },
         ],
       },
-      {
-        id: 'finance',
-        label: 'Financeiro global',
-        path: '/woo-control/revenue',
-        iconName: 'DollarSign',
-      },
+      { id: 'finance', group: 'Financeiro', label: 'Financeiro global', path: '/woo-control/revenue', iconName: 'DollarSign' },
       {
         id: 'governance',
+        group: 'Governança',
         label: 'Governança',
         path: '/woo-control/security',
         iconName: 'ShieldAlert',
@@ -157,271 +399,84 @@ export function getNavigationForProfile(
     ];
   }
 
-  // 2. Mega Admin (PLATFORM_ADMIN, /megaadmin)
-  if (
-    (normalizedRole === 'platform_admin' || normalizedRole === 'platform_owner') &&
-    context === 'megaadmin'
-  ) {
-    return [
-      {
-        id: 'overview',
-        label: 'Visão geral',
-        path: '/megaadmin',
-        iconName: 'LayoutDashboard',
-        exact: true,
-      },
-      {
-        id: 'organizations',
-        label: 'Organizações',
-        path: '/megaadmin/tenants',
-        iconName: 'Building2',
-        children: [
-          { id: 'all-tenants', label: 'Todas as Imobiliárias', path: '/megaadmin/tenants' },
-          { id: 'resellers', label: 'Revendas', path: '/megaadmin/resellers' },
-          { id: 'direct-clients', label: 'Clientes Diretos', path: '/megaadmin/direct-clients' },
-        ],
-      },
-      {
-        id: 'plans-billing',
-        label: 'Planos e cobrança',
-        path: '/megaadmin/plans',
-        iconName: 'CreditCard',
-        children: [
-          { id: 'plans', label: 'Planos & Assinaturas', path: '/megaadmin/plans' },
-          { id: 'billing', label: 'Billing & Receita', path: '/megaadmin/billing' },
-        ],
-      },
-      {
-        id: 'infrastructure',
-        label: 'Infraestrutura',
-        path: '/megaadmin/monitoring',
-        iconName: 'Activity',
-        children: [
-          { id: 'monitoring', label: 'Monitoramento & Saúde', path: '/megaadmin/monitoring' },
-          { id: 'analytics', label: 'Analytics Global', path: '/megaadmin/analytics' },
-          { id: 'storage', label: 'Storage Intelligence', path: '/megaadmin/storage-intelligence' },
-          { id: 'importer', label: 'Smart Importer', path: '/megaadmin/importer' },
-        ],
-      },
-      {
-        id: 'support',
-        label: 'Suporte',
-        path: '/megaadmin/support',
-        iconName: 'HelpCircle',
-      },
-      {
-        id: 'settings',
-        label: 'Configurações',
-        path: '/megaadmin/settings',
-        iconName: 'Settings',
-        children: [
-          { id: 'global-settings', label: 'Configurações Globais', path: '/megaadmin/settings' },
-          { id: 'domains', label: 'Domínios & SSL', path: '/megaadmin/domains' },
-          { id: 'feature-flags', label: 'Recursos por Plano', path: '/megaadmin/feature-flags' },
-          { id: 'team', label: 'Equipe Master', path: '/megaadmin/team' },
-          { id: 'audit-log', label: 'Trilha de Auditoria', path: '/megaadmin/audit-log' },
-        ],
-      },
-    ];
-  }
+  const normalizedRole = normalizeProfileRole(role, Boolean(options?.isResellerOrg));
+  const prefix = context === 'rural' ? '/rural' : '/urban';
+  const propLabel = context === 'rural' ? 'Propriedades rurais' : 'Imóveis';
+  const propIcon = context === 'rural' ? 'Trees' : 'Building2';
 
-  // 3. Revenda (RESELLER_ADMIN, /superadmin)
-  if (
-    (normalizedRole === 'superadmin' || normalizedRole === 'platform_admin' || normalizedRole === 'platform_owner') &&
-    context === 'superadmin'
-  ) {
-    return [
-      {
-        id: 'overview',
-        label: 'Visão geral',
-        path: '/superadmin',
-        iconName: 'LayoutDashboard',
-        exact: true,
-      },
-      {
-        id: 'client-tenants',
-        label: 'Imobiliárias clientes',
-        path: '/superadmin/tenants',
-        iconName: 'Building2',
-      },
-      {
-        id: 'plans-billing',
-        label: 'Planos e faturamento',
-        path: '/superadmin/plans',
-        iconName: 'CreditCard',
-        children: [
-          { id: 'plans', label: 'Planos & Pacotes', path: '/superadmin/plans' },
-          { id: 'billing', label: 'Billing & Faturamento', path: '/superadmin/billing' },
-        ],
-      },
-      {
-        id: 'support',
-        label: 'Suporte',
-        path: '/superadmin/support',
-        iconName: 'HelpCircle',
-      },
-      {
-        id: 'my-reseller',
-        label: 'Minha revenda',
-        path: '/superadmin/settings',
-        iconName: 'Settings',
-        children: [
-          { id: 'brand', label: 'Marca & Configurações', path: '/superadmin/settings' },
-          { id: 'domains', label: 'Domínio & SSL', path: '/superadmin/domains' },
-          { id: 'team', label: 'Equipe da Revenda', path: '/superadmin/team' },
-          { id: 'connections', label: 'Conexões & Canais', path: '/superadmin/connection-credits' },
-          { id: 'features', label: 'Feature Flags', path: '/superadmin/feature-flags' },
-        ],
-      },
-    ];
-  }
-
-  // 4. Corretor (broker)
+  // 4. Corretor (BROKER)
   if (normalizedRole === 'broker') {
     return [
-      {
-        id: 'my-panel',
-        label: 'Meu painel',
-        path: prefix,
-        iconName: 'Home',
-        exact: true,
-      },
-      {
-        id: 'attendances',
-        label: 'Atendimentos',
-        path: `${prefix}/whatsapp`,
-        iconName: 'MessageSquare',
-      },
-      {
-        id: 'my-funnel',
-        label: 'Meu funil',
-        path: `${prefix}/kanban`,
-        iconName: 'Briefcase',
-      },
-      {
-        id: 'properties',
-        label: propLabel,
-        path: `${prefix}/properties`,
-        iconName: propIcon,
-      },
-      {
-        id: 'my-calendar',
-        label: 'Minha agenda',
-        path: `${prefix}/agenda`,
-        iconName: 'Calendar',
-      },
+      { id: 'my-panel', group: 'Visão geral', label: 'Dashboard', path: prefix, iconName: 'LayoutDashboard', exact: true },
+      { id: 'my-calendar', group: 'Visão geral', label: 'Agenda', path: `${prefix}/agenda`, iconName: 'Calendar' },
+      { id: 'attendances', group: 'Atendimento', label: 'Conversas', path: `${prefix}/whatsapp`, iconName: 'MessageSquare' },
+      { id: 'leads', group: 'Comercial', label: 'Leads', path: `${prefix}/crm`, iconName: 'Users' },
+      { id: 'my-funnel', group: 'Comercial', label: 'CRM Kanban', path: `${prefix}/kanban`, iconName: 'Briefcase' },
+      { id: 'clients', group: 'Comercial', label: 'Clientes', path: `${prefix}/clients`, iconName: 'User' },
+      { id: 'properties', group: 'Imóveis', label: propLabel, path: `${prefix}/properties`, iconName: propIcon },
     ];
   }
 
-  // 5. Atendente (assistente)
+  // 5. Atendente (AGENT)
   if (normalizedRole === 'assistente') {
     return [
-      {
-        id: 'today',
-        label: 'Hoje',
-        path: prefix,
-        iconName: 'Calendar',
-        exact: true,
-      },
-      {
-        id: 'inbox',
-        label: 'Caixa de entrada',
-        path: `${prefix}/whatsapp`,
-        iconName: 'MessageSquare',
-      },
-      {
-        id: 'waitlist',
-        label: 'Fila',
-        path: `${prefix}/waitlist`,
-        iconName: 'Clock',
-      },
-      {
-        id: 'registrations',
-        label: 'Cadastros',
-        path: `${prefix}/crm`,
-        iconName: 'Users',
-      },
-      {
-        id: 'properties',
-        label: propLabel,
-        path: `${prefix}/properties`,
-        iconName: propIcon,
-      },
+      { id: 'today', group: 'Visão geral', label: 'Agenda', path: `${prefix}/agenda`, iconName: 'Calendar' },
+      { id: 'inbox', group: 'Atendimento', label: 'Caixa de entrada', path: `${prefix}/whatsapp`, iconName: 'MessageSquare' },
+      { id: 'waitlist', group: 'Atendimento', label: 'Fila de atendimento', path: `${prefix}/waitlist`, iconName: 'Clock' },
+      { id: 'registrations', group: 'Atendimento', label: 'Contatos e leads', path: `${prefix}/crm`, iconName: 'Users' },
+      { id: 'properties', group: 'Consulta', label: propLabel, path: `${prefix}/properties`, iconName: propIcon },
     ];
   }
 
-  // 6. Gerente comercial (gerente)
+  // 6. Gestor / Supervisor (MANAGER)
   if (normalizedRole === 'gerente') {
     return [
-      {
-        id: 'overview',
-        label: 'Visão geral',
-        path: prefix,
-        iconName: 'LayoutDashboard',
-        exact: true,
-      },
-      {
-        id: 'attendance',
-        label: 'Atendimento',
-        path: `${prefix}/whatsapp`,
-        iconName: 'MessageSquare',
-      },
+      { id: 'overview', group: 'Visão geral', label: 'Dashboard', path: prefix, iconName: 'LayoutDashboard', exact: true },
+      { id: 'agenda', group: 'Visão geral', label: 'Agenda geral', path: `${prefix}/agenda`, iconName: 'Calendar' },
+      { id: 'attendance', group: 'Atendimento', label: 'Conversas', path: `${prefix}/whatsapp`, iconName: 'MessageSquare' },
       {
         id: 'commercial',
+        group: 'Comercial',
         label: 'Comercial',
         path: `${prefix}/crm`,
         iconName: 'Briefcase',
         children: [
-          { id: 'funnel', label: 'Funil da Equipe', path: `${prefix}/kanban` },
-          { id: 'leads', label: 'Leads & Clientes', path: `${prefix}/crm` },
-          { id: 'agenda', label: 'Agenda Geral', path: `${prefix}/agenda` },
+          { id: 'leads', label: 'Leads', path: `${prefix}/crm` },
+          { id: 'funnel', label: 'CRM Kanban', path: `${prefix}/kanban` },
+          { id: 'clients', label: 'Clientes', path: `${prefix}/clients` },
         ],
       },
-      {
-        id: 'properties',
-        label: propLabel,
-        path: `${prefix}/properties`,
-        iconName: propIcon,
-      },
-      {
-        id: 'reports',
-        label: 'Relatórios',
-        path: `${prefix}/reports`,
-        iconName: 'PieChart',
-      },
+      { id: 'properties', group: 'Imóveis', label: propLabel, path: `${prefix}/properties`, iconName: propIcon },
+      { id: 'reports', group: 'Gestão', label: 'Relatórios', path: `${prefix}/reports`, iconName: 'PieChart' },
     ];
   }
 
-  // 7. Usuário genérico autenticado (user / customer_user) - Acesso aos portais ou tela pendente
+  // 7. External Portal User
   if (normalizedRole === 'user' || normalizedRole === 'customer_user') {
     return [
-      {
-        id: 'account-access',
-        label: 'Acesso à conta',
-        path: '/acesso-pendente',
-        iconName: 'User',
-        exact: true,
-      },
+      { id: 'account-access', label: 'Acesso à conta', path: '/acesso-pendente', iconName: 'User', exact: true },
     ];
   }
 
-  // 8. Admin Urbano (/urban)
+  // 8. Admin Imobiliária — Modalidade Urbana
   if (context === 'urban') {
     return [
       {
         id: 'overview',
-        label: 'Visão geral',
+        group: 'Visão geral',
+        label: 'Dashboard',
         path: '/urban',
         iconName: 'LayoutDashboard',
         exact: true,
         children: [
-          { id: 'dashboard', label: 'Dashboard', path: '/urban', exact: true },
+          { id: 'dashboard', label: 'Visão geral', path: '/urban', exact: true },
           { id: '360', label: 'Visão 360°', path: '/urban/360' },
-          { id: 'reports', label: 'Relatórios & BI', path: '/urban/reports' },
+          { id: 'agenda', label: 'Agenda', path: '/urban/agenda' },
         ],
       },
       {
         id: 'attendance',
+        group: 'Atendimento',
         label: 'Atendimento',
         path: '/urban/whatsapp',
         iconName: 'MessageSquare',
@@ -434,101 +489,117 @@ export function getNavigationForProfile(
       },
       {
         id: 'commercial',
+        group: 'Comercial',
         label: 'Comercial',
         path: '/urban/crm',
         iconName: 'Briefcase',
         children: [
-          { id: 'leads', label: 'Leads CRM', path: '/urban/crm' },
-          { id: 'kanban', label: 'Funil / Kanban', path: '/urban/kanban' },
-          { id: 'clients', label: 'Clientes & Proprietários', path: '/urban/clients' },
-          { id: 'captacao', label: 'Funil de Captação', path: '/urban/captacao' },
-          { id: 'agenda', label: 'Agenda', path: '/urban/agenda' },
+          { id: 'leads', label: 'Leads', path: '/urban/crm' },
+          { id: 'kanban', label: 'CRM Kanban', path: '/urban/kanban' },
+          { id: 'clients', label: 'Clientes e proprietários', path: '/urban/clients' },
+          { id: 'captacao', label: 'Funil de captação', path: '/urban/captacao' },
           { id: 'matchmaking', label: 'Matchmaking 360°', path: '/urban/matchmaking' },
         ],
       },
       {
         id: 'properties',
+        group: 'Imóveis',
         label: 'Imóveis',
         path: '/urban/properties',
         iconName: 'Building2',
         children: [
-          { id: 'catalog', label: 'Catálogo de Imóveis', path: '/urban/properties' },
-          { id: 'loteamentos', label: 'Empreendimentos & Lotes', path: '/urban/loteamentos' },
-          { id: 'chaves', label: 'Controle de Chaves', path: '/urban/chaves' },
-          { id: 'exportador', label: 'Exportador de Portais', path: '/urban/exportador' },
+          { id: 'catalog', label: 'Cadastro de imóveis', path: '/urban/properties' },
+          { id: 'loteamentos', label: 'Empreendimentos e lotes', path: '/urban/loteamentos' },
+          { id: 'chaves', label: 'Controle de chaves', path: '/urban/chaves' },
+          { id: 'exportador', label: 'Exportador de portais', path: '/urban/exportador' },
         ],
       },
       {
         id: 'rental',
-        label: 'Locação',
+        group: 'Locações e condomínios',
+        label: 'Locações',
         path: '/urban/locacao',
         iconName: 'Key',
         children: [
-          { id: 'rental-management', label: 'Gestão de Contratos', path: '/urban/locacao', exact: true },
-          { id: 'contract-editor', label: 'Editor de Contratos', path: '/urban/locacao/contrato' },
-          { id: 'bordero', label: 'Repasses & Borderô', path: '/urban/locacao/bordero' },
-          { id: 'condominios', label: 'Adm. Condomínios', path: '/urban/condominios' },
-        ],
-      },
-      {
-        id: 'marketing',
-        label: 'Marketing',
-        path: '/urban/site',
-        iconName: 'Globe',
-        children: [
-          { id: 'site', label: 'Site', path: '/urban/site' },
-          { id: 'landing-pages', label: 'Landing Pages', path: '/urban/landing-pages' },
-          { id: 'quiz', label: 'Quiz Interativo', path: '/urban/quiz' },
-          { id: 'campaigns', label: 'Campanhas & Disparos', path: '/urban/whatsapp/campaigns' },
-          { id: 'ai', label: 'Central de IA', path: '/urban/ai' },
+          { id: 'rental-management', label: 'Contratos de locação', path: '/urban/locacao', exact: true },
+          { id: 'contract-editor', label: 'Editor de contratos', path: '/urban/locacao/contrato' },
+          { id: 'bordero', label: 'Repasses e borderô', path: '/urban/locacao/bordero' },
+          { id: 'condominios', label: 'Condomínios', path: '/urban/condominios' },
         ],
       },
       {
         id: 'finance-legal',
-        label: 'Financeiro e Jurídico',
+        group: 'Financeiro e jurídico',
+        label: 'Financeiro',
         path: '/urban/financeiro',
         iconName: 'DollarSign',
         children: [
-          { id: 'finance', label: 'Financeiro Urbano', path: '/urban/financeiro' },
-          { id: 'cobranca', label: 'Cobranças & Boletos', path: '/urban/cobranca' },
-          { id: 'contracts', label: 'Contratos & Jurídico', path: '/urban/contracts' },
-          { id: 'dataroom', label: 'Data Room', path: '/urban/dataroom' },
-          { id: 'documents', label: 'Gestão de Documentos', path: '/urban/documentos' },
-          { id: 'compliance', label: 'Compliance', path: '/urban/compliance' },
+          { id: 'finance', label: 'Fluxo financeiro', path: '/urban/financeiro' },
+          { id: 'cobranca', label: 'Cobranças e boletos', path: '/urban/cobranca' },
           { id: 'fintech', label: 'Fintech Hub', path: '/urban/fintech' },
-          { id: 'clube', label: 'Clube Imobzy', path: '/urban/clube' },
         ],
       },
       {
-        id: 'settings',
-        label: 'Configurações',
+        id: 'legal',
+        group: 'Financeiro e jurídico',
+        label: 'Jurídico',
+        path: '/urban/contracts',
+        iconName: 'FileText',
+        children: [
+          { id: 'contracts', label: 'Contratos', path: '/urban/contracts' },
+          { id: 'documents', label: 'Documentos', path: '/urban/documentos' },
+          { id: 'dataroom', label: 'Data Room', path: '/urban/dataroom' },
+          { id: 'compliance', label: 'Compliance', path: '/urban/compliance' },
+        ],
+      },
+      {
+        id: 'marketing',
+        group: 'Marketing',
+        label: 'Marketing',
+        path: '/urban/site',
+        iconName: 'Globe',
+        children: [
+          { id: 'site', label: 'Site institucional', path: '/urban/site' },
+          { id: 'landing-pages', label: 'Landing pages', path: '/urban/landing-pages' },
+          { id: 'quiz', label: 'Quiz interativo', path: '/urban/quiz' },
+          { id: 'campaigns', label: 'Campanhas', path: '/urban/whatsapp/campaigns' },
+          { id: 'ai', label: 'Automações e IA', path: '/urban/ai' },
+        ],
+      },
+      {
+        id: 'management',
+        group: 'Gestão',
+        label: 'Gestão e equipe',
         path: '/urban/settings',
         iconName: 'Settings',
         children: [
-          { id: 'system-settings', label: 'Geral da Imobiliária', path: '/urban/settings' },
-          { id: 'team', label: 'Equipe & Corretores', path: '/urban/users' },
-          { id: 'connections', label: 'Conexões & Canais', path: '/urban/connections' },
+          { id: 'reports', label: 'Relatórios e BI', path: '/urban/reports' },
+          { id: 'team', label: 'Equipes e usuários', path: '/urban/users' },
+          { id: 'connections', label: 'Integrações', path: '/urban/connections' },
+          { id: 'system-settings', label: 'Configurações', path: '/urban/settings' },
         ],
       },
     ];
   }
 
-  // 9. Admin Rural (/rural)
+  // 9. Admin Imobiliária — Modalidade Rural
   return [
     {
       id: 'overview',
-      label: 'Visão geral',
+      group: 'Visão geral',
+      label: 'Dashboard Rural',
       path: '/rural',
       iconName: 'LayoutDashboard',
       exact: true,
       children: [
-        { id: 'dashboard', label: 'Dashboard Rural', path: '/rural', exact: true },
+        { id: 'dashboard', label: 'Visão geral', path: '/rural', exact: true },
         { id: '360', label: 'Visão 360° Agro', path: '/rural/360' },
-        { id: 'reports', label: 'Relatórios & BI Rural', path: '/rural/reports' },
+        { id: 'agenda', label: 'Agenda de vistorias', path: '/rural/agenda' },
       ],
     },
     {
       id: 'attendance',
+      group: 'Atendimento',
       label: 'Atendimento',
       path: '/rural/whatsapp',
       iconName: 'MessageSquare',
@@ -541,85 +612,90 @@ export function getNavigationForProfile(
     },
     {
       id: 'commercial',
+      group: 'Comercial',
       label: 'Comercial',
       path: '/rural/crm',
       iconName: 'Briefcase',
       children: [
-        { id: 'investors', label: 'Investidores & Leads', path: '/rural/crm' },
-        { id: 'kanban', label: 'Funil / CRM Agro', path: '/rural/kanban' },
-        { id: 'clients', label: 'Clientes & Proprietários', path: '/rural/clients' },
-        { id: 'agenda', label: 'Agenda de Vistorias', path: '/rural/agenda' },
+        { id: 'investors', label: 'Investidores e leads', path: '/rural/crm' },
+        { id: 'kanban', label: 'CRM Kanban Agro', path: '/rural/kanban' },
+        { id: 'clients', label: 'Clientes e proprietários', path: '/rural/clients' },
         { id: 'matchmaking', label: 'Matchmaking 360°', path: '/rural/matchmaking' },
       ],
     },
     {
       id: 'properties',
-      label: 'Propriedades',
+      group: 'Rural',
+      label: 'Propriedades rurais',
       path: '/rural/properties',
       iconName: 'Trees',
       children: [
-        { id: 'catalog', label: 'Fazendas & Imóveis', path: '/rural/properties' },
-        { id: 'cad-tecnico', label: 'Cadastro Técnico Rural', path: '/rural/cadastro-tecnico' },
-        { id: 'maps', label: 'Inteligência Territorial (GIS)', path: '/rural/territorio/maps' },
-        { id: 'car', label: 'Localizar CAR / SIGEF', path: '/rural/territorio/localizar-car' },
-        { id: 'valuation', label: 'Valuation Rural', path: '/rural/territorio/valuation' },
-        { id: 'due-diligence', label: 'Due Diligence Fundiária', path: '/rural/territorio/due-diligence' },
-        { id: 'dossie', label: 'Dossiê Inteligente', path: '/rural/territorio/dossie' },
-        { id: 'exportador', label: 'Exportador de Portais', path: '/rural/exportador' },
+        { id: 'catalog', label: 'Fazendas e imóveis', path: '/rural/properties' },
+        { id: 'cad-tecnico', label: 'Cadastro técnico', path: '/rural/cadastro-tecnico' },
+        { id: 'maps', label: 'Mapas e GIS', path: '/rural/territorio/maps' },
+        { id: 'car', label: 'CAR / SIGEF / INCRA', path: '/rural/territorio/localizar-car' },
+        { id: 'valuation', label: 'Valuation rural', path: '/rural/territorio/valuation' },
+        { id: 'due-diligence', label: 'Due diligence fundiária', path: '/rural/territorio/due-diligence' },
+        { id: 'dossie', label: 'Dossiê inteligente', path: '/rural/territorio/dossie' },
+        { id: 'exportador', label: 'Exportador de portais', path: '/rural/exportador' },
       ],
     },
     {
       id: 'leasing',
-      label: 'Arrendamento',
+      group: 'Rural',
+      label: 'Arrendamentos',
       path: '/rural/financeiro-advanced',
       iconName: 'Key',
       children: [
-        { id: 'arrendamento', label: 'Contratos & Parcelas', path: '/rural/financeiro-advanced' },
-      ],
-    },
-    {
-      id: 'marketing',
-      label: 'Marketing',
-      path: '/rural/site',
-      iconName: 'Globe',
-      children: [
-        { id: 'site', label: 'Site', path: '/rural/site' },
-        { id: 'landing-pages', label: 'Landing Pages', path: '/rural/landing-pages' },
-        { id: 'quiz', label: 'Quiz Qualificação Agro', path: '/rural/quiz' },
-        { id: 'campaigns', label: 'Campanhas & Disparos', path: '/rural/whatsapp/campaigns' },
-        { id: 'ai', label: 'Central de IA Agro', path: '/rural/ai' },
+        { id: 'arrendamento', label: 'Contratos e parcelas', path: '/rural/financeiro-advanced' },
       ],
     },
     {
       id: 'finance-legal',
-      label: 'Financeiro e Jurídico',
+      group: 'Financeiro e jurídico',
+      label: 'Financeiro e jurídico',
       path: '/rural/financial',
       iconName: 'DollarSign',
       children: [
-        { id: 'financial', label: 'Metas & Financeiro', path: '/rural/financial' },
-        { id: 'contracts', label: 'Contratos Agrários', path: '/rural/contracts' },
-        { id: 'dataroom', label: 'Data Room Fundiário', path: '/rural/dataroom' },
-        { id: 'documents', label: 'Gestão de Documentos', path: '/rural/documentos' },
+        { id: 'financial', label: 'Financeiro rural', path: '/rural/financial' },
+        { id: 'contracts', label: 'Contratos agrários', path: '/rural/contracts' },
+        { id: 'dataroom', label: 'Data Room fundiário', path: '/rural/dataroom' },
+        { id: 'documents', label: 'Documentos', path: '/rural/documentos' },
       ],
     },
     {
-      id: 'settings',
-      label: 'Configurações',
+      id: 'marketing',
+      group: 'Marketing',
+      label: 'Marketing',
+      path: '/rural/site',
+      iconName: 'Globe',
+      children: [
+        { id: 'site', label: 'Site institucional', path: '/rural/site' },
+        { id: 'landing-pages', label: 'Landing pages', path: '/rural/landing-pages' },
+        { id: 'quiz', label: 'Quiz qualificação', path: '/rural/quiz' },
+        { id: 'campaigns', label: 'Campanhas', path: '/rural/whatsapp/campaigns' },
+        { id: 'ai', label: 'Automações e IA', path: '/rural/ai' },
+      ],
+    },
+    {
+      id: 'management',
+      group: 'Gestão',
+      label: 'Gestão e equipe',
       path: '/rural/settings',
       iconName: 'Settings',
       children: [
-        { id: 'settings-agro', label: 'Geral da Imobiliária', path: '/rural/settings' },
-        { id: 'team', label: 'Equipe & Corretores', path: '/rural/users' },
-        { id: 'connections', label: 'Conexões & Canais', path: '/rural/connections' },
+        { id: 'reports', label: 'Relatórios e BI', path: '/rural/reports' },
+        { id: 'team', label: 'Equipes e corretores', path: '/rural/users' },
+        { id: 'connections', label: 'Integrações', path: '/rural/connections' },
+        { id: 'settings-agro', label: 'Configurações', path: '/rural/settings' },
       ],
     },
   ];
 }
 
-/**
- * Navegação simplificada para Portais Externos
- */
-export function getPortalNavigation(portalType: 'proprietario' | 'comprador' | 'locatario'): NavigationItem[] {
+export function getPortalNavigation(
+  portalType: 'proprietario' | 'comprador' | 'locatario'
+): NavigationItem[] {
   switch (portalType) {
     case 'proprietario':
       return [
@@ -641,4 +717,3 @@ export function getPortalNavigation(portalType: 'proprietario' | 'comprador' | '
       ];
   }
 }
-

@@ -9,6 +9,10 @@ import {
 } from '../lib/impersonation-session.js';
 import { createHash } from 'node:crypto';
 import { TtlCache } from '../lib/ttl-cache.js';
+import {
+  hasPermission as checkServerPermission,
+  resolveAccessScope,
+} from '../lib/rbac.js';
 
 const AUTH_CACHE_TTL_MS = 60_000;
 const authenticatedUserCache = new TtlCache(AUTH_CACHE_TTL_MS);
@@ -155,6 +159,13 @@ export const verifyAuth = async (req, res, next) => {
       req.isImpersonating = true;
       req.tenantValidated = true;
       req.impersonationSessionId = session.id;
+      req.accessScope = resolveAccessScope({
+        profileRole: profile.role,
+        organizationId: requestedOrg.id,
+        organization: requestedOrg,
+        isSupportSession: true,
+      });
+      req.canonicalRole = req.accessScope.role;
     } else if (
       req.userRole === 'superadmin' &&
       (requestedOrgId || impersonateId)
@@ -165,7 +176,7 @@ export const verifyAuth = async (req, res, next) => {
         code: 'IMPERSONATION_SESSION_REQUIRED',
       });
     } else if (profile.organization_id) {
-      // Usuario comum/admin: usa APENAS a organizacao do perfil.
+      // Usuario comum/admin/reseller: usa APENAS a organizacao do perfil.
       // Ignora completamente o header x-organization-id para evitar erros com dados stale.
       authDebug('Usuario admin, usando org do profile', {
         profileOrg: profile.organization_id,
@@ -176,6 +187,19 @@ export const verifyAuth = async (req, res, next) => {
         profile.organization_id
       );
       if (!org) {
+        if (req.userRole === 'superadmin') {
+          // Mega Admin with orphaned org_id should still access global platform scope
+          req.orgId = null;
+          req.isImpersonating = false;
+          req.accessScope = resolveAccessScope({
+            profileRole: profile.role,
+            organizationId: null,
+            organization: null,
+            isSupportSession: false,
+          });
+          req.canonicalRole = req.accessScope.role;
+          return next();
+        }
         console.warn('[Auth] Organizacao do perfil nao encontrada no banco', {
           userId: user.id,
           email: maskEmail(user.email),
@@ -198,13 +222,33 @@ export const verifyAuth = async (req, res, next) => {
           code: 'PROFILE_ORG_INACTIVE',
         });
       }
-      req.orgId = org.id;
-      req.isImpersonating = false;
-      req.tenantValidated = true;
+      req.accessScope = resolveAccessScope({
+        profileRole: profile.role,
+        organizationId: org.id,
+        organization: org,
+        isSupportSession: false,
+      });
+      req.canonicalRole = req.accessScope.role;
+      // Mega Admin (PLATFORM scope) does not bind operational tenantId outside Support Session
+      if (req.accessScope.type === 'PLATFORM') {
+        req.orgId = null;
+        req.isImpersonating = false;
+      } else {
+        req.orgId = org.id;
+        req.isImpersonating = false;
+        req.tenantValidated = true;
+      }
     } else if (req.userRole === 'superadmin') {
       authDebug('Superadmin acessando sem org vinculada/solicitada');
       req.orgId = null;
       req.isImpersonating = false;
+      req.accessScope = resolveAccessScope({
+        profileRole: profile.role,
+        organizationId: null,
+        organization: null,
+        isSupportSession: false,
+      });
+      req.canonicalRole = req.accessScope.role;
     } else {
       console.warn(
         '[Auth] Perfil sem organizacao vinculada, tentando resolver organizacao existente',
@@ -373,7 +417,7 @@ async function resolveOrganizationById(supabase, organizationId) {
     authDebug('resolveOrganizationById', { organizationId });
     const { data: organization, error } = await supabase
       .from('organizations')
-      .select('id, status')
+      .select('id, status, is_reseller, niche, parent_id, name, slug')
       .eq('id', organizationId)
       .maybeSingle();
 
@@ -1000,6 +1044,45 @@ export const verifyPlatformAdmin = (req, res, next) => {
     if (!PLATFORM_ROLES.has(role)) {
       return res.status(403).json({
         error: 'Acesso negado: requer privilégios de administrador da plataforma',
+      });
+    }
+    next();
+  });
+};
+
+/**
+ * Deny-by-default permission middleware based on req.accessScope.
+ */
+export const requirePermission = (permission) => {
+  return (req, res, next) => {
+    if (!req.accessScope) {
+      return res.status(401).json({
+        error: 'Autenticação requerida',
+        code: 'AUTH_REQUIRED',
+      });
+    }
+    if (!checkServerPermission(req.accessScope, permission)) {
+      console.warn(
+        `[RBAC] Permissão negada: ${permission} para escopo ${req.accessScope.type}/${req.accessScope.role}`
+      );
+      return res.status(403).json({
+        error: 'Acesso negado: permissão insuficiente para esta ação.',
+        code: 'PERMISSION_DENIED',
+        required_permission: permission,
+      });
+    }
+    next();
+  };
+};
+
+/** Shortcut para rotas restritas a Revenda White Label (RESELLER_ADMIN) */
+export const verifyResellerAdmin = (req, res, next) => {
+  verifyAuth(req, res, (err) => {
+    if (err) return next(err);
+    if (req.accessScope?.type !== 'RESELLER') {
+      return res.status(403).json({
+        error: 'Acesso negado: requer perfil de administrador de revenda.',
+        code: 'RESELLER_SCOPE_REQUIRED',
       });
     }
     next();

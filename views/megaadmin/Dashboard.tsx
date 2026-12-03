@@ -1,410 +1,932 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  Crown,
   Building2,
-  Users,
-  Settings,
-  TrendingUp,
   CreditCard,
-  Headset,
-  FileText,
-  Activity,
-  Layers,
-  Sparkles,
+  DollarSign,
+  Network,
+  Plus,
+  RefreshCw,
+  ShieldAlert,
+  Users,
+  X,
 } from 'lucide-react';
-import { supabase } from '../../services/supabase';
-import { logger } from '@/utils/logger';
-import DashboardModeSwitcher from '../../components/DashboardModeSwitcher';
 import {
-  BarChart,
+  Area,
+  AreaChart,
   Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
   XAxis,
   YAxis,
-  Tooltip,
-  ResponsiveContainer,
-  PieChart,
-  Pie,
-  Cell,
 } from 'recharts';
+import { callApi } from '../../src/lib/api';
+import { supabase } from '../../services/supabase';
+import { resolveTenantModality } from '../../src/lib/rbac';
+import { useAuth } from '../../context/AuthContext';
+import { logger } from '@/utils/logger';
+import {
+  Button,
+  Card,
+  ChartCard,
+  EmptyState,
+  ErrorState,
+  FilterBar,
+  MetricCard,
+  PageContainer,
+  PageHeader,
+  SelectField,
+  Skeleton,
+  StatusBadge,
+  StatusTone,
+} from '../../components/ui';
+
+interface PlatformMetricsResponse {
+  kpis: {
+    mrr: number;
+    arr: number;
+    totalClients: number;
+    activeClients: number;
+    activeResellers: number;
+    totalResellers: number;
+    activeSubscriptions: number;
+    trialClients: number;
+    activeUsers: number;
+    overdueClients: number;
+    suspendedClients: number;
+    newSubscriptionsLast30d: number;
+  };
+  revenueSeries: {
+    month: string;
+    mrr: number;
+    newClients: number;
+    totalActive: number;
+  }[];
+  modalityDistribution: { name: string; key: string; value: number }[];
+  originDistribution: { name: string; value: number }[];
+  planDistribution: { name: string; value: number }[];
+  platformHealth: {
+    id: string;
+    name: string;
+    status: 'operational' | 'degraded' | 'offline' | 'not_configured';
+    detail: string;
+  }[];
+  recentClients: {
+    id: string;
+    name: string;
+    slug: string;
+    origin: string;
+    resellerName: string | null;
+    planName: string;
+    modality: 'URBAN' | 'RURAL' | 'MIXED';
+    status: string;
+    subscriptionStatus: string;
+    createdAt: string;
+  }[];
+  recentResellers: {
+    id: string;
+    name: string;
+    slug: string;
+    status: string;
+    clientCount: number;
+    createdAt: string;
+  }[];
+  filters: {
+    plans: { id: string; name: string }[];
+    resellers: { id: string; name: string }[];
+  };
+}
+
+const formatCurrencyBRL = (value: number) =>
+  new Intl.NumberFormat('pt-BR', {
+    style: 'currency',
+    currency: 'BRL',
+    maximumFractionDigits: 0,
+  }).format(value || 0);
+
+const formatDateBR = (iso?: string) => {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString('pt-BR');
+};
+
+const getStatusMeta = (status: string): { label: string; tone: StatusTone } => {
+  const s = String(status || '').toLowerCase();
+  if (s === 'active') return { label: 'Ativo', tone: 'success' };
+  if (s === 'trial') return { label: 'Em teste', tone: 'brand' };
+  if (s === 'payment_required') return { label: 'Inadimplente', tone: 'warning' };
+  if (s === 'suspended' || s === 'canceled') return { label: 'Suspenso', tone: 'danger' };
+  return { label: status || 'Indefinido', tone: 'info' };
+};
+
+const getHealthMeta = (
+  status: string
+): { label: string; tone: StatusTone } => {
+  if (status === 'operational') return { label: 'Operacional', tone: 'success' };
+  if (status === 'degraded') return { label: 'Degradado', tone: 'warning' };
+  if (status === 'offline') return { label: 'Indisponível', tone: 'danger' };
+  return { label: 'Não configurado', tone: 'info' };
+};
+
+const getModalityLabel = (modality: string) => {
+  if (modality === 'RURAL') return 'Rural';
+  if (modality === 'MIXED') return 'Mista';
+  return 'Urbana';
+};
 
 const MegaAdminDashboard: React.FC = () => {
   const navigate = useNavigate();
-  const [stats, setStats] = useState({
-    totalResellers: 24,
-    activeResellers: 24,
-    totalTenants: 12480,
-    activeTenants: 8732,
-    monthlyRevenue: 245890,
-    activeUsers: 126,
-  });
+  const { impersonateOrganization } = useAuth();
+
+  const [metrics, setMetrics] = useState<PlatformMetricsResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    fetchStats();
-  }, []);
+  // Filters
+  const [days, setDays] = useState('180');
+  const [planId, setPlanId] = useState('');
+  const [resellerId, setResellerId] = useState('');
+  const [origin, setOrigin] = useState('');
+  const [modality, setModality] = useState('');
 
-  const fetchStats = async () => {
+  // Audited Support Session Modal
+  const [supportTarget, setSupportTarget] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
+  const [supportReason, setSupportReason] = useState('');
+  const [supportLoading, setSupportLoading] = useState(false);
+
+  const loadMetrics = useCallback(async () => {
+    setLoading(true);
+    setError(null);
     try {
-      const [
-        { count: totalResellers },
-        { count: totalTenants },
-      ] = await Promise.all([
-        supabase
-          .from('organizations')
-          .select('*', { count: 'exact', head: true })
-          .eq('is_reseller', true),
-        supabase
-          .from('organizations')
-          .select('*', { count: 'exact', head: true })
-          .eq('is_reseller', false),
-      ]);
+      const params = new URLSearchParams({ days });
+      if (planId) params.set('planId', planId);
+      if (resellerId) params.set('resellerId', resellerId);
+      if (origin) params.set('origin', origin);
+      if (modality) params.set('modality', modality);
 
-      if (totalResellers || totalTenants) {
-        setStats((prev) => ({
-          ...prev,
-          totalResellers: totalResellers || prev.totalResellers,
-          totalTenants: totalTenants || prev.totalTenants,
-        }));
+      const data = await callApi(`/api/mega/dashboard-metrics?${params.toString()}`, {
+        hideError: true,
+      });
+      setMetrics(data);
+    } catch (apiErr: any) {
+      logger.warn(
+        '[MegaAdminDashboard] Backend metrics unavailable, loading real data via Supabase client:',
+        apiErr?.message
+      );
+      try {
+        const [orgsRes, plansRes, usersCountRes] = await Promise.all([
+          supabase
+            .from('organizations')
+            .select(
+              'id, name, slug, status, is_reseller, parent_id, plan_id, niche, subscription_status, trial_ends_at, created_at'
+            )
+            .order('created_at', { ascending: false }),
+          supabase.from('plans').select('id, name, price_monthly, price_yearly'),
+          supabase.from('profiles').select('id', { count: 'exact', head: true }),
+        ]);
+
+        if (orgsRes.error) throw orgsRes.error;
+
+        const allOrgs = orgsRes.data || [];
+        const plans = plansRes.data || [];
+        const planMap = new Map(plans.map((p: any) => [p.id, p]));
+        const resellers = allOrgs.filter((o: any) => Boolean(o.is_reseller));
+        const resellerMap = new Map(resellers.map((r: any) => [r.id, r]));
+
+        let clients = allOrgs.filter((o: any) => !o.is_reseller);
+        if (planId) clients = clients.filter((c: any) => c.plan_id === planId);
+        if (resellerId) clients = clients.filter((c: any) => c.parent_id === resellerId);
+        if (origin === 'direct') clients = clients.filter((c: any) => !c.parent_id);
+        else if (origin === 'reseller') clients = clients.filter((c: any) => Boolean(c.parent_id));
+        if (['URBAN', 'RURAL', 'MIXED'].includes(modality)) {
+          clients = clients.filter((c: any) => resolveTenantModality(c) === modality);
+        }
+
+        const activeClients = clients.filter(
+          (c: any) => String(c.status || '').toLowerCase() === 'active'
+        );
+        const activeResellers = resellers.filter(
+          (r: any) => String(r.status || '').toLowerCase() === 'active'
+        );
+        const trialClients = clients.filter(
+          (c: any) =>
+            String(c.subscription_status || '').toLowerCase() === 'trial' ||
+            (c.trial_ends_at && new Date(c.trial_ends_at).getTime() > Date.now())
+        );
+        const overdueClients = clients.filter(
+          (c: any) =>
+            String(c.subscription_status || '').toLowerCase() === 'payment_required'
+        );
+        const suspendedClients = clients.filter(
+          (c: any) =>
+            String(c.status || '').toLowerCase() === 'suspended' ||
+            String(c.subscription_status || '').toLowerCase() === 'suspended'
+        );
+        const activeSubscriptions = activeClients.filter(
+          (c: any) => c.plan_id && planMap.has(c.plan_id)
+        );
+        const mrr = activeSubscriptions.reduce((acc: number, org: any) => {
+          const plan: any = planMap.get(org.plan_id);
+          return acc + (Number(plan?.price_monthly) || 0);
+        }, 0);
+
+        const cutoffMs = Date.now() - 30 * 24 * 60 * 60 * 1000;
+        const newSubscriptionsLast30d = clients.filter(
+          (c: any) => c.created_at && new Date(c.created_at).getTime() >= cutoffMs
+        ).length;
+
+        const MONTHS = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+        const now = new Date();
+        const monthsCount = Math.min(Math.max(Math.round((Number(days) || 180) / 30), 3), 12);
+        const revenueSeries = Array.from({ length: monthsCount }, (_, idx) => {
+          const d = new Date(now.getFullYear(), now.getMonth() - (monthsCount - 1 - idx), 1);
+          const endOfMonth = new Date(d.getFullYear(), d.getMonth() + 1, 0, 23, 59, 59);
+          const activeAtMonth = clients.filter((c: any) => {
+            if (!c.created_at) return false;
+            return (
+              new Date(c.created_at) <= endOfMonth &&
+              String(c.status || '').toLowerCase() === 'active'
+            );
+          });
+          const monthMrr = activeAtMonth.reduce((sum: number, c: any) => {
+            const p: any = c.plan_id ? planMap.get(c.plan_id) : null;
+            return sum + (Number(p?.price_monthly) || 0);
+          }, 0);
+          const newInMonth = clients.filter((c: any) => {
+            if (!c.created_at) return false;
+            const created = new Date(c.created_at);
+            return (
+              created.getFullYear() === d.getFullYear() &&
+              created.getMonth() === d.getMonth()
+            );
+          }).length;
+          return {
+            month: `${MONTHS[d.getMonth()]}/${String(d.getFullYear()).slice(2)}`,
+            mrr: monthMrr,
+            newClients: newInMonth,
+            totalActive: activeAtMonth.length,
+          };
+        });
+
+        const modalityCounts = { URBAN: 0, RURAL: 0, MIXED: 0 };
+        clients.forEach((c: any) => {
+          const m = resolveTenantModality(c);
+          modalityCounts[m] += 1;
+        });
+
+        const directCount = clients.filter((c: any) => !c.parent_id).length;
+        const planCounts: Record<string, number> = {};
+        clients.forEach((c: any) => {
+          const pName = (c.plan_id && (planMap.get(c.plan_id) as any)?.name) || 'Sem plano';
+          planCounts[pName] = (planCounts[pName] || 0) + 1;
+        });
+
+        setMetrics({
+          kpis: {
+            mrr,
+            arr: mrr * 12,
+            totalClients: clients.length,
+            activeClients: activeClients.length,
+            activeResellers: activeResellers.length,
+            totalResellers: resellers.length,
+            activeSubscriptions: activeSubscriptions.length,
+            trialClients: trialClients.length,
+            activeUsers: usersCountRes.count || 0,
+            overdueClients: overdueClients.length,
+            suspendedClients: suspendedClients.length,
+            newSubscriptionsLast30d,
+          },
+          revenueSeries,
+          modalityDistribution: [
+            { name: 'Urbana', key: 'URBAN', value: modalityCounts.URBAN },
+            { name: 'Rural', key: 'RURAL', value: modalityCounts.RURAL },
+            { name: 'Mista', key: 'MIXED', value: modalityCounts.MIXED },
+          ],
+          originDistribution: [
+            { name: 'Clientes diretos', value: directCount },
+            { name: 'Via revendas', value: clients.length - directCount },
+          ],
+          planDistribution: Object.entries(planCounts).map(([name, value]) => ({
+            name,
+            value,
+          })),
+          platformHealth: [
+            {
+              id: 'database',
+              name: 'Banco de dados (Supabase)',
+              status: 'operational',
+              detail: 'Conectado via sessão autenticada',
+            },
+            {
+              id: 'api',
+              name: 'API Backend Express',
+              status: 'not_configured',
+              detail: 'Verifique VITE_SUPABASE_URL no .env do servidor',
+            },
+          ],
+          recentClients: clients.slice(0, 10).map((c: any) => ({
+            id: c.id,
+            name: c.name,
+            slug: c.slug,
+            origin: c.parent_id ? 'Revenda' : 'Cliente direto',
+            resellerName: c.parent_id
+              ? (resellerMap.get(c.parent_id) as any)?.name || 'Revenda'
+              : null,
+            planName: (c.plan_id && (planMap.get(c.plan_id) as any)?.name) || 'Sem plano',
+            modality: resolveTenantModality(c),
+            status: c.status || 'active',
+            subscriptionStatus: c.subscription_status || c.status || 'active',
+            createdAt: c.created_at,
+          })),
+          recentResellers: resellers.slice(0, 6).map((r: any) => ({
+            id: r.id,
+            name: r.name,
+            slug: r.slug,
+            status: r.status || 'active',
+            clientCount: allOrgs.filter((o: any) => o.parent_id === r.id).length,
+            createdAt: r.created_at,
+          })),
+          filters: {
+            plans: plans.map((p: any) => ({ id: p.id, name: p.name })),
+            resellers: resellers.map((r: any) => ({ id: r.id, name: r.name })),
+          },
+        });
+      } catch (err: any) {
+        logger.error('[MegaAdminDashboard] Failed to load platform metrics:', err);
+        setError(
+          err?.message || 'Não foi possível carregar os indicadores da plataforma.'
+        );
       }
-    } catch (error) {
-      logger.error('Error fetching mega admin stats:', error);
     } finally {
       setLoading(false);
     }
+  }, [days, planId, resellerId, origin, modality]);
+
+  useEffect(() => {
+    void loadMetrics();
+  }, [loadMetrics]);
+
+  const handleStartSupportSession = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supportTarget || !supportReason.trim()) return;
+    setSupportLoading(true);
+    try {
+      await impersonateOrganization(supportTarget.id, supportReason.trim());
+      setSupportTarget(null);
+      setSupportReason('');
+      navigate('/urban');
+    } catch (err: any) {
+      logger.error('[MegaAdminDashboard] Support session failed:', err);
+    } finally {
+      setSupportLoading(false);
+    }
   };
 
-  // 5 KPI Cards (Exact match to Image 4)
-  const kpis = [
-    {
-      label: 'Total de Clientes',
-      value: stats.totalTenants.toLocaleString('pt-BR'),
-      change: '+18% este mês',
-      color: 'text-emerald-400',
-      barColor: '#10b981',
-    },
-    {
-      label: 'Revendas Ativas',
-      value: String(stats.totalResellers),
-      change: '+12% este mês',
-      color: 'text-orange-400',
-      barColor: '#ff6a00',
-    },
-    {
-      label: 'Imóveis Cadastrados',
-      value: stats.activeTenants.toLocaleString('pt-BR'),
-      change: '+20% este mês',
-      color: 'text-blue-400',
-      barColor: '#3b82f6',
-    },
-    {
-      label: 'Receita Mensal',
-      value: `R$ ${stats.monthlyRevenue.toLocaleString('pt-BR')}`,
-      change: '+15% este mês',
-      color: 'text-purple-400',
-      barColor: '#8b5cf6',
-    },
-    {
-      label: 'Usuários Ativos',
-      value: String(stats.activeUsers),
-      change: '+14% este mês',
-      color: 'text-teal-400',
-      barColor: '#14b8a6',
-    },
-  ];
-
-  // Consumo da Plataforma (Gauge data)
-  const platformConsumption = [
-    { name: 'Imóveis', value: 32, color: '#ff6a00' },
-    { name: 'Leads', value: 26, color: '#ffaa33' },
-    { name: 'Clientes', value: 24, color: '#10b981' },
-    { name: 'Outros', value: 18, color: '#64748b' },
-  ];
-
-  // Revendas por Região (Bar chart data)
-  const regionResellers = [
-    { region: 'Sul', total: 9 },
-    { region: 'Sudeste', total: 7 },
-    { region: 'Centro-Oeste', total: 4 },
-    { region: 'Nordeste', total: 3 },
-    { region: 'Norte', total: 1 },
-  ];
-
-  // Últimas Atividades feed
-  const recentActivities = [
-    {
-      title: 'Novo cliente cadastrado',
-      detail: 'Imobiliária Bela Vista',
-      time: '12/11 15:34',
-      badge: 'Cliente',
-      badgeColor: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20',
-    },
-    {
-      title: 'Revenda ativada',
-      detail: 'Imóveis & Cia',
-      time: '12/11 09:12',
-      badge: 'Revenda',
-      badgeColor: 'bg-orange-500/10 text-[#ff6a00] border-orange-500/20',
-    },
-    {
-      title: 'Novo imóvel publicado',
-      detail: 'Apartamento Central',
-      time: '11/11 18:07',
-      badge: 'Imóvel',
-      badgeColor: 'bg-blue-500/10 text-blue-400 border-blue-500/20',
-    },
-    {
-      title: 'Pagamento recebido',
-      detail: 'Fatura #2891',
-      time: '10/11 14:22',
-      badge: 'Fatura',
-      badgeColor: 'bg-purple-500/10 text-purple-400 border-purple-500/20',
-    },
-  ];
-
   return (
-    <div className="space-y-6 pb-12 text-white">
-      {/* 3-Mode Switcher */}
-      <DashboardModeSwitcher currentMode="megaadmin" />
-
-      {/* Panoramic Banner for Mega Admin (Image 4) */}
-      <div className="relative overflow-hidden rounded-[28px] border border-orange-500/30 bg-[#12151e] shadow-[0_20px_50px_rgba(0,0,0,0.5)]">
-        {/* Subtle Luxury Golden Texture Background */}
-        <div className="absolute inset-0 z-0 opacity-40 bg-[radial-gradient(ellipse_at_top_right,_var(--tw-gradient-stops))] from-amber-600/30 via-transparent to-transparent" />
-        <div className="absolute inset-0 bg-gradient-to-r from-[#0b0e14]/95 via-[#0b0e14]/80 to-transparent" />
-
-        <div className="relative z-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6 p-6 sm:p-8 lg:p-10">
-          <div className="flex items-center gap-5">
-            <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-400 border border-amber-500/40 shadow-[0_0_20px_rgba(245,158,11,0.3)] backdrop-blur-md">
-              <Crown size={32} />
-            </div>
-
-            <div>
-              <span className="inline-block rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-amber-200 backdrop-blur-md border border-white/10">
-                Mega Admin • Visão Geral do Sistema
-              </span>
-              <h1 className="mt-2 text-2xl sm:text-3xl lg:text-4xl font-black text-white tracking-tight">
-                Olá, Paulo!
-              </h1>
-              <p className="mt-1 max-w-xl text-xs sm:text-sm font-medium text-zinc-300 leading-relaxed">
-                Tudo sob controle. Sua plataforma, seu negócio.
-              </p>
-            </div>
-          </div>
-
-          <div>
-            <button
-              onClick={() => navigate('/megaadmin/settings')}
-              className="inline-flex h-12 items-center justify-center gap-2 rounded-full bg-[#ff6a00] px-6 text-sm font-bold text-white shadow-[0_8px_25px_rgba(255,106,0,0.4)] transition hover:bg-[#ff7a1a] hover:scale-105 active:scale-95 cursor-pointer"
+    <PageContainer>
+      <PageHeader
+        title="Visão geral"
+        description="Acompanhe o desempenho comercial, assinaturas e saúde da plataforma WooMobzy."
+        actions={
+          <>
+            <Button
+              variant="secondary"
+              size="md"
+              icon={<RefreshCw size={15} />}
+              onClick={() => void loadMetrics()}
+              loading={loading}
             >
-              <Settings size={17} /> Configurações
-            </button>
-          </div>
-        </div>
-      </div>
+              Atualizar
+            </Button>
+            <Button
+              variant="secondary"
+              size="md"
+              icon={<Network size={15} />}
+              onClick={() => navigate('/platform/resellers')}
+            >
+              Revendas
+            </Button>
+            <Button
+              variant="primary"
+              size="md"
+              icon={<Plus size={15} />}
+              onClick={() => navigate('/platform/tenants')}
+            >
+              Novo cliente
+            </Button>
+          </>
+        }
+      />
 
-      {/* 5 KPI Cards (Exact match to Image 4) */}
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-3.5">
-        {kpis.map((item) => (
-          <div
-            key={item.label}
-            className="rounded-2xl border border-white/10 bg-[#12151e]/90 p-4 shadow-lg backdrop-blur-md"
+      {/* Real Filters */}
+      <FilterBar>
+        <SelectField
+          aria-label="Período"
+          value={days}
+          onChange={(e) => setDays(e.target.value)}
+          className="h-9 text-xs"
+        >
+          <option value="90">Últimos 3 meses</option>
+          <option value="180">Últimos 6 meses</option>
+          <option value="365">Últimos 12 meses</option>
+        </SelectField>
+
+        <SelectField
+          aria-label="Origem do cliente"
+          value={origin}
+          onChange={(e) => setOrigin(e.target.value)}
+          className="h-9 text-xs"
+        >
+          <option value="">Todas as origens</option>
+          <option value="direct">Clientes diretos</option>
+          <option value="reseller">Via revendas</option>
+        </SelectField>
+
+        <SelectField
+          aria-label="Modalidade imobiliária"
+          value={modality}
+          onChange={(e) => setModality(e.target.value)}
+          className="h-9 text-xs"
+        >
+          <option value="">Todas as modalidades</option>
+          <option value="URBAN">Urbana</option>
+          <option value="RURAL">Rural</option>
+          <option value="MIXED">Mista</option>
+        </SelectField>
+
+        {metrics?.filters.plans && metrics.filters.plans.length > 0 && (
+          <SelectField
+            aria-label="Plano"
+            value={planId}
+            onChange={(e) => setPlanId(e.target.value)}
+            className="h-9 text-xs"
           >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-zinc-400">{item.label}</span>
-              <span className={`text-[10px] font-bold ${item.color}`}>
-                {item.change}
-              </span>
-            </div>
-            <p className="mt-2 text-2xl sm:text-3xl font-black text-white">
-              {item.value}
-            </p>
-            <div className="mt-2 h-1.5 w-full rounded-full bg-white/5 overflow-hidden">
-              <div
-                className="h-full rounded-full"
-                style={{
-                  backgroundColor: item.barColor,
-                  width: '75%',
-                }}
-              />
-            </div>
-          </div>
-        ))}
+            <option value="">Todos os planos</option>
+            {metrics.filters.plans.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </SelectField>
+        )}
+
+        {metrics?.filters.resellers && metrics.filters.resellers.length > 0 && (
+          <SelectField
+            aria-label="Revenda"
+            value={resellerId}
+            onChange={(e) => setResellerId(e.target.value)}
+            className="h-9 text-xs"
+          >
+            <option value="">Todas as revendas</option>
+            {metrics.filters.resellers.map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.name}
+              </option>
+            ))}
+          </SelectField>
+        )}
+      </FilterBar>
+
+      {error && <ErrorState message={error} onRetry={() => void loadMetrics()} />}
+
+      {/* Row 1: 4 Primary KPIs */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        {loading && !metrics ? (
+          Array.from({ length: 4 }).map((_, i) => (
+            <Card key={i}>
+              <Skeleton className="h-4 w-28" />
+              <Skeleton className="mt-3 h-8 w-36" />
+              <Skeleton className="mt-3 h-3 w-24" />
+            </Card>
+          ))
+        ) : (
+          <>
+            <MetricCard
+              label="Receita recorrente (MRR)"
+              value={formatCurrencyBRL(metrics?.kpis.mrr || 0)}
+              subtitle={`ARR estimado: ${formatCurrencyBRL(metrics?.kpis.arr || 0)}`}
+              icon={<DollarSign size={16} />}
+              onClick={() => navigate('/platform/billing')}
+            />
+            <MetricCard
+              label="Clientes ativos"
+              value={(metrics?.kpis.activeClients || 0).toLocaleString('pt-BR')}
+              subtitle={`Total cadastrado: ${metrics?.kpis.totalClients || 0}`}
+              icon={<Building2 size={16} />}
+              onClick={() => navigate('/platform/tenants')}
+            />
+            <MetricCard
+              label="Revendas ativas"
+              value={(metrics?.kpis.activeResellers || 0).toLocaleString('pt-BR')}
+              subtitle={`Total de revendas: ${metrics?.kpis.totalResellers || 0}`}
+              icon={<Network size={16} />}
+              onClick={() => navigate('/platform/resellers')}
+            />
+            <MetricCard
+              label="Usuários ativos"
+              value={(metrics?.kpis.activeUsers || 0).toLocaleString('pt-BR')}
+              subtitle={`+${metrics?.kpis.newSubscriptionsLast30d || 0} novas contas (30d)`}
+              icon={<Users size={16} />}
+              onClick={() => navigate('/platform/users')}
+            />
+          </>
+        )}
       </div>
 
-      {/* Middle Row: Consumo da Plataforma + Revendas por Região + Últimas Atividades (Image 4) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Consumo da Plataforma (4 cols) */}
-        <div className="lg:col-span-4 rounded-2xl border border-white/10 bg-[#12151e]/90 p-5 shadow-lg backdrop-blur-md flex flex-col justify-between">
-          <h3 className="text-sm font-bold text-white mb-2">Consumo da Plataforma</h3>
+      {/* Row 2: Secondary SaaS Indicators */}
+      {metrics && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <MetricCard
+            label="Assinaturas ativas"
+            value={metrics.kpis.activeSubscriptions}
+            subtitle="Vinculadas a planos ativos"
+            icon={<CreditCard size={16} />}
+          />
+          <MetricCard
+            label="Em período de teste"
+            value={metrics.kpis.trialClients}
+            subtitle="Contas em avaliação"
+          />
+          <MetricCard
+            label="Inadimplentes"
+            value={metrics.kpis.overdueClients}
+            subtitle="Aguardando regularização"
+            trend={
+              metrics.kpis.overdueClients > 0
+                ? { label: 'Atenção', tone: 'warning' }
+                : { label: 'Em dia', tone: 'success' }
+            }
+          />
+          <MetricCard
+            label="Suspensos / Cancelados"
+            value={metrics.kpis.suspendedClients}
+            subtitle="Contas inativas"
+          />
+        </div>
+      )}
 
-          <div className="relative flex items-center justify-center my-3">
-            <div className="h-40 w-40">
+      {/* Row 3: Revenue Evolution + Platform Health */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <ChartCard
+          title="Evolução da receita recorrente"
+          subtitle="MRR acumulado com base nas assinaturas ativas por mês"
+          className="lg:col-span-8"
+        >
+          {metrics && metrics.revenueSeries.length > 0 ? (
+            <div className="h-[260px] w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={platformConsumption}
-                    innerRadius={48}
-                    outerRadius={68}
-                    paddingAngle={3}
-                    dataKey="value"
-                  >
-                    {platformConsumption.map((entry, index) => (
-                      <Cell key={`pie-cell-${index}`} fill={entry.color} />
-                    ))}
-                  </Pie>
-                </PieChart>
+                <AreaChart
+                  data={metrics.revenueSeries}
+                  margin={{ top: 8, right: 12, left: 0, bottom: 0 }}
+                >
+                  <CartesianGrid
+                    stroke="#E2E8F0"
+                    strokeDasharray="3 3"
+                    vertical={false}
+                  />
+                  <XAxis
+                    dataKey="month"
+                    stroke="#64748B"
+                    fontSize={12}
+                    tickLine={false}
+                    axisLine={false}
+                  />
+                  <YAxis
+                    stroke="#64748B"
+                    fontSize={12}
+                    tickLine={false}
+                    axisLine={false}
+                    tickFormatter={(v) => `R$ ${Number(v).toLocaleString('pt-BR')}`}
+                  />
+                  <Tooltip
+                    formatter={(value: any) => [
+                      formatCurrencyBRL(Number(value)),
+                      'MRR',
+                    ]}
+                    contentStyle={{
+                      backgroundColor: '#FFFFFF',
+                      border: '1px solid #E2E8F0',
+                      borderRadius: '8px',
+                      fontSize: '12px',
+                      color: '#0F172A',
+                    }}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="mrr"
+                    stroke="#FF6A00"
+                    strokeWidth={2.5}
+                    fill="#FFF3E8"
+                    fillOpacity={0.9}
+                  />
+                </AreaChart>
               </ResponsiveContainer>
             </div>
-            <div className="absolute flex flex-col items-center">
-              <span className="text-2xl font-black text-white">78%</span>
-              <span className="text-[10px] font-semibold text-emerald-400">otimizado</span>
-            </div>
-          </div>
+          ) : (
+            <EmptyState
+              title="Sem histórico suficiente"
+              description="Cadastre assinaturas vinculadas a planos para acompanhar a evolução do MRR."
+            />
+          )}
+        </ChartCard>
 
-          <div className="space-y-1.5 text-[11px] font-medium pt-2 border-t border-white/5">
-            <div className="flex items-center justify-between text-zinc-300">
-              <span className="flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-[#ff6a00]" /> Imóveis
-              </span>
-              <span className="font-bold">32%</span>
-            </div>
-            <div className="flex items-center justify-between text-zinc-300">
-              <span className="flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-[#ffaa33]" /> Leads
-              </span>
-              <span className="font-bold">26%</span>
-            </div>
-            <div className="flex items-center justify-between text-zinc-300">
-              <span className="flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-[#10b981]" /> Clientes
-              </span>
-              <span className="font-bold">24%</span>
-            </div>
-            <div className="flex items-center justify-between text-zinc-300">
-              <span className="flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-[#64748b]" /> Outros
-              </span>
-              <span className="font-bold">18%</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Revendas por Região (4 cols) */}
-        <div className="lg:col-span-4 rounded-2xl border border-white/10 bg-[#12151e]/90 p-5 shadow-lg backdrop-blur-md flex flex-col justify-between">
-          <h3 className="text-sm font-bold text-white mb-2">Revendas por Região</h3>
-
-          <div className="h-56 w-full pt-4">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={regionResellers}>
-                <XAxis dataKey="region" stroke="#718096" fontSize={10} tickLine={false} />
-                <YAxis stroke="#718096" fontSize={10} tickLine={false} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#161a24',
-                    border: '1px solid #ff6a00',
-                    borderRadius: '8px',
-                    color: '#fff',
-                    fontSize: '11px',
-                  }}
-                />
-                <Bar dataKey="total" fill="#ff6a00" radius={[6, 6, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-        {/* Últimas Atividades (4 cols) */}
-        <div className="lg:col-span-4 rounded-2xl border border-white/10 bg-[#12151e]/90 p-5 shadow-lg backdrop-blur-md flex flex-col justify-between">
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="text-sm font-bold text-white">Últimas Atividades</h3>
-            <span className="text-xs font-semibold text-[#ff6a00] hover:underline cursor-pointer">
-              Ver todas
-            </span>
-          </div>
-
+        <ChartCard
+          title="Saúde da plataforma"
+          subtitle="Monitoramento real dos serviços ativos"
+          className="lg:col-span-4"
+        >
           <div className="space-y-3">
-            {recentActivities.map((act) => (
-              <div
-                key={act.detail}
-                className="rounded-xl border border-white/5 bg-white/5 p-3 flex items-center justify-between"
-              >
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`rounded-full border px-2 py-0.5 text-[9px] font-bold ${act.badgeColor}`}
-                    >
-                      {act.badge}
-                    </span>
-                    <p className="text-xs font-bold text-white">{act.title}</p>
+            {(metrics?.platformHealth || []).map((svc) => {
+              const meta = getHealthMeta(svc.status);
+              return (
+                <div
+                  key={svc.id}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] px-3.5 py-2.5"
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-[#0F172A] truncate">
+                      {svc.name}
+                    </p>
+                    <p className="text-xs text-[#64748B] truncate">
+                      {svc.detail}
+                    </p>
                   </div>
-                  <p className="text-[11px] text-zinc-400 mt-1">{act.detail}</p>
+                  <StatusBadge label={meta.label} tone={meta.tone} />
                 </div>
-                <span className="text-[10px] font-medium text-zinc-500">
-                  {act.time}
-                </span>
-              </div>
-            ))}
+              );
+            })}
+            {!loading && (!metrics || metrics.platformHealth.length === 0) && (
+              <EmptyState title="Status indisponível" />
+            )}
           </div>
-        </div>
+        </ChartCard>
       </div>
 
-      {/* Bottom Row: Quick Action Cards + Motivational Banner (Image 4) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 mt-6">
-        <div className="lg:col-span-7 grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <button
-            onClick={() => navigate('/megaadmin/resellers')}
-            className="flex flex-col items-center justify-center rounded-xl border border-white/10 bg-[#12151e] p-4 text-center hover:border-[#ff6a00]/40 transition group cursor-pointer"
+      {/* Row 4: Modality & Origin Distribution */}
+      {metrics && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <ChartCard
+            title="Distribuição por modalidade imobiliária"
+            subtitle="Classificação operacional das imobiliárias cadastradas"
           >
-            <Building2 size={20} className="text-[#ff6a00] group-hover:scale-110 transition" />
-            <span className="mt-2 text-xs font-bold text-white">Operações Revendas</span>
-            <span className="text-[10px] text-zinc-500 mt-0.5">Acesse os parceiros</span>
-          </button>
+            <div className="h-[220px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={metrics.modalityDistribution}>
+                  <CartesianGrid
+                    stroke="#E2E8F0"
+                    strokeDasharray="3 3"
+                    vertical={false}
+                  />
+                  <XAxis
+                    dataKey="name"
+                    stroke="#64748B"
+                    fontSize={12}
+                    tickLine={false}
+                    axisLine={false}
+                  />
+                  <YAxis
+                    stroke="#64748B"
+                    fontSize={12}
+                    tickLine={false}
+                    axisLine={false}
+                    allowDecimals={false}
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#FFFFFF',
+                      border: '1px solid #E2E8F0',
+                      borderRadius: '8px',
+                      fontSize: '12px',
+                    }}
+                  />
+                  <Bar
+                    dataKey="value"
+                    name="Imobiliárias"
+                    fill="#FF6A00"
+                    radius={[6, 6, 0, 0]}
+                    maxBarSize={48}
+                  />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </ChartCard>
 
-          <button
-            onClick={() => navigate('/megaadmin/direct-clients')}
-            className="flex flex-col items-center justify-center rounded-xl border border-white/10 bg-[#12151e] p-4 text-center hover:border-[#ff6a00]/40 transition group cursor-pointer"
+          <ChartCard
+            title="Origem dos clientes"
+            subtitle="Clientes diretos da plataforma versus clientes de revendas White Label"
           >
-            <Users size={20} className="text-amber-500 group-hover:scale-110 transition" />
-            <span className="mt-2 text-xs font-bold text-white">Gerenciar Usuários</span>
-            <span className="text-[10px] text-zinc-500 mt-0.5">Permissões e acessos</span>
-          </button>
-
-          <button
-            onClick={() => navigate('/megaadmin/analytics')}
-            className="flex flex-col items-center justify-center rounded-xl border border-white/10 bg-[#12151e] p-4 text-center hover:border-[#ff6a00]/40 transition group cursor-pointer"
-          >
-            <FileText size={20} className="text-emerald-400 group-hover:scale-110 transition" />
-            <span className="mt-2 text-xs font-bold text-white">Relatórios Completos</span>
-            <span className="text-[10px] text-zinc-500 mt-0.5">Dados e performances</span>
-          </button>
-
-          <button
-            onClick={() => navigate('/megaadmin/settings')}
-            className="flex flex-col items-center justify-center rounded-xl border border-white/10 bg-[#12151e] p-4 text-center hover:border-[#ff6a00]/40 transition group cursor-pointer"
-          >
-            <Headset size={20} className="text-purple-400 group-hover:scale-110 transition" />
-            <span className="mt-2 text-xs font-bold text-white">Suporte</span>
-            <span className="text-[10px] text-zinc-500 mt-0.5">Central de atendimento</span>
-          </button>
+            <div className="h-[220px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={metrics.originDistribution}>
+                  <CartesianGrid
+                    stroke="#E2E8F0"
+                    strokeDasharray="3 3"
+                    vertical={false}
+                  />
+                  <XAxis
+                    dataKey="name"
+                    stroke="#64748B"
+                    fontSize={12}
+                    tickLine={false}
+                    axisLine={false}
+                  />
+                  <YAxis
+                    stroke="#64748B"
+                    fontSize={12}
+                    tickLine={false}
+                    axisLine={false}
+                    allowDecimals={false}
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#FFFFFF',
+                      border: '1px solid #E2E8F0',
+                      borderRadius: '8px',
+                      fontSize: '12px',
+                    }}
+                  />
+                  <Bar
+                    dataKey="value"
+                    name="Clientes"
+                    fill="#334155"
+                    radius={[6, 6, 0, 0]}
+                    maxBarSize={48}
+                  />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </ChartCard>
         </div>
+      )}
 
-        {/* Motivational Banner */}
-        <div className="lg:col-span-5 rounded-xl border border-amber-500/20 bg-gradient-to-r from-[#22170b] via-[#1a171c] to-[#12151e] p-5 flex items-center gap-4">
-          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-amber-500/20 text-amber-400 border border-amber-500/30">
-            <Crown size={24} />
-          </div>
+      {/* Row 5: Latest Registered Clients Table */}
+      <Card padding="none">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4 border-b border-[#E2E8F0]">
           <div>
-            <h4 className="text-sm font-bold text-white">
-              Mais que um sistema, um ecossistema para o seu crescimento.
-            </h4>
-            <p className="text-xs text-zinc-400 mt-0.5">
-              Escalabilidade, segurança e controle total de todas as operações e instâncias ativas.
+            <h3 className="text-[15px] font-semibold text-[#0F172A]">
+              Últimos clientes cadastrados
+            </h3>
+            <p className="text-xs text-[#64748B] mt-0.5">
+              Imobiliárias recentes na plataforma. Acesso operacional apenas via modo de suporte auditado.
             </p>
           </div>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => navigate('/platform/tenants')}
+          >
+            Ver todos
+          </Button>
         </div>
-      </div>
-    </div>
+
+        <div className="overflow-x-auto">
+          {metrics && metrics.recentClients.length > 0 ? (
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-xs font-semibold text-[#64748B]">
+                  <th className="px-5 py-3">Empresa</th>
+                  <th className="px-5 py-3">Origem</th>
+                  <th className="px-5 py-3">Plano</th>
+                  <th className="px-5 py-3">Modalidade</th>
+                  <th className="px-5 py-3">Cadastro</th>
+                  <th className="px-5 py-3">Situação</th>
+                  <th className="px-5 py-3 text-right">Ações</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E2E8F0] text-sm">
+                {metrics.recentClients.map((client) => {
+                  const st = getStatusMeta(client.subscriptionStatus || client.status);
+                  return (
+                    <tr
+                      key={client.id}
+                      className="hover:bg-[#F8FAFC] transition-colors"
+                    >
+                      <td className="px-5 py-3 font-medium text-[#0F172A]">
+                        {client.name}
+                      </td>
+                      <td className="px-5 py-3 text-[#334155]">
+                        {client.resellerName
+                          ? `Revenda (${client.resellerName})`
+                          : client.origin}
+                      </td>
+                      <td className="px-5 py-3 text-[#334155]">
+                        {client.planName}
+                      </td>
+                      <td className="px-5 py-3 text-[#334155]">
+                        {getModalityLabel(client.modality)}
+                      </td>
+                      <td className="px-5 py-3 text-[#64748B] tabular-nums">
+                        {formatDateBR(client.createdAt)}
+                      </td>
+                      <td className="px-5 py-3">
+                        <StatusBadge label={st.label} tone={st.tone} />
+                      </td>
+                      <td className="px-5 py-3 text-right">
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() =>
+                            setSupportTarget({ id: client.id, name: client.name })
+                          }
+                        >
+                          Acessar suporte
+                        </Button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          ) : (
+            <div className="p-6">
+              <EmptyState
+                title="Nenhum cliente encontrado"
+                description="Ajuste os filtros aplicados ou cadastre uma nova imobiliária."
+              />
+            </div>
+          )}
+        </div>
+      </Card>
+
+      {/* Audited Support Session Modal */}
+      {supportTarget && (
+        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-[#0F172A]/45 p-4">
+          <div className="w-full max-w-md rounded-xl border border-[#E2E8F0] bg-white p-6 shadow-md">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#FFF3E8] text-[#C2410C]">
+                  <ShieldAlert size={18} />
+                </span>
+                <div>
+                  <h3 className="text-base font-semibold text-[#0F172A]">
+                    Iniciar modo de suporte
+                  </h3>
+                  <p className="text-xs text-[#64748B]">{supportTarget.name}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSupportTarget(null)}
+                className="text-[#64748B] hover:text-[#0F172A] cursor-pointer"
+                aria-label="Fechar"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleStartSupportSession} className="mt-4 space-y-4">
+              <p className="text-xs text-[#334155] leading-relaxed">
+                O acesso será temporário (15 minutos) e integralmente registrado
+                na trilha de auditoria conforme a LGPD. Informe o motivo do
+                atendimento:
+              </p>
+
+              <div>
+                <label
+                  htmlFor="support-reason"
+                  className="block text-xs font-medium text-[#334155] mb-1.5"
+                >
+                  Motivo do acesso *
+                </label>
+                <textarea
+                  id="support-reason"
+                  required
+                  rows={3}
+                  value={supportReason}
+                  onChange={(e) => setSupportReason(e.target.value)}
+                  placeholder="Ex.: Chamado #1420 — Verificação de integração WhatsApp"
+                  className="w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-sm text-[#0F172A] placeholder:text-[#64748B] focus:border-[#FF6A00] focus:outline-none focus:ring-2 focus:ring-[#FF6A00]/15"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <Button
+                  variant="secondary"
+                  onClick={() => setSupportTarget(null)}
+                  disabled={supportLoading}
+                >
+                  Cancelar
+                </Button>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  loading={supportLoading}
+                  disabled={!supportReason.trim()}
+                >
+                  Iniciar sessão auditada
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </PageContainer>
   );
 };
 

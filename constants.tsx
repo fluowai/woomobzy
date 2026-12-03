@@ -4,8 +4,8 @@ import { COMMERCIAL_PRODUCT_NAME } from './utils/branding';
 export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   agencyName: COMMERCIAL_PRODUCT_NAME,
   templateId: 'modern',
-  primaryColor: '#16A34A',
-  secondaryColor: '#052E1A',
+  primaryColor: '#FF6A00',
+  secondaryColor: '#0F172A',
   logoUrl: '',
   logoHeight: 80,
   contactPhone: '(11) 99999-9999',

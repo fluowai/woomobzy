@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import jwt from 'jsonwebtoken';
 import { getSupabaseServer } from '../../lib/supabase-server.js';
 import { getWahaClient, invalidateClientCache } from '../waha/client.js';
 import wahaRoutes from '../waha/index.js';
@@ -39,7 +40,47 @@ router.use('/waha', wahaRoutes);
 // All remaining endpoints require auth + tenant context
 router.use(verifyAuth, requireTenant);
 
+// ---- WebSocket Auth Token ----
+router.post('/socket-token', (req, res) => {
+  try {
+    const secret = process.env.WHATSAPP_WS_JWT_SECRET || process.env.SUPABASE_JWT_SECRET || 'woomobzy-ws-dev';
+    const token = jwt.sign(
+      {
+        sub: req.userId,
+        orgId: req.orgId,
+        role: req.userRole,
+      },
+      secret,
+      { expiresIn: '1h' }
+    );
+    res.json({ success: true, token });
+  } catch (error) {
+    logger.error('[WhatsApp] Erro ao gerar socket-token:', error);
+    res.status(500).json({ error: 'Erro ao gerar token de websocket' });
+  }
+});
+
 // ---- Instances CRUD (WAHA-only) ----
+router.get('/instances/:id', async (req, res) => {
+  try {
+    const supabase = getSupabaseServer();
+    const { data, error } = await supabase
+      .from('whatsapp_instances')
+      .select('id, tenant_id, name, status, provider, waha_url, waha_session, phone, jid, qr_code, created_at, updated_at')
+      .eq('id', req.params.id)
+      .eq('tenant_id', req.orgId)
+      .maybeSingle();
+
+    if (error) throw error;
+    if (!data) {
+      return res.status(404).json({ error: 'Instância WhatsApp não encontrada' });
+    }
+    res.json({ ...data, provider: 'waha' });
+  } catch (error) {
+    logger.error('[WhatsApp WAHA] Erro ao buscar instância:', error);
+    res.status(500).json({ error: 'Erro ao buscar instância WhatsApp' });
+  }
+});
 router.get('/instances', async (req, res) => {
   try {
     const supabase = getSupabaseServer();
@@ -119,14 +160,14 @@ router.post('/instances/:id/connect', async (req, res) => {
   }
 });
 
-router.post('/instances/:id/disconnect', async (req, res) => {
+const handleDisconnect = async (req, res) => {
   try {
     const { client } = await getWahaClient(req.params.id, req.orgId);
     const result = await client.logout();
     const supabase = getSupabaseServer();
     await supabase
       .from('whatsapp_instances')
-      .update({ status: 'disconnected', updated_at: new Date().toISOString() })
+      .update({ status: 'disconnected', qr_code: null, updated_at: new Date().toISOString() })
       .eq('id', req.params.id)
       .eq('tenant_id', req.orgId);
     res.json({ success: true, data: result });
@@ -134,16 +175,127 @@ router.post('/instances/:id/disconnect', async (req, res) => {
     logger.error('[WhatsApp WAHA] Erro ao desconectar sessão:', error);
     res.status(error.statusCode || 500).json({ error: error.message });
   }
-});
+};
 
-router.get('/instances/:id/qr', async (req, res) => {
+router.post('/instances/:id/disconnect', handleDisconnect);
+router.post('/instances/:id/logout', handleDisconnect);
+
+const handleGetQRCode = async (req, res) => {
+  let wahaBaseUrl = '';
   try {
     const { client } = await getWahaClient(req.params.id, req.orgId);
+    wahaBaseUrl = client.baseUrl;
+    const supabase = getSupabaseServer();
+
+    // Check current WAHA session status and auto-start if needed
+    let sessionStatus = null;
+    try {
+      const statusResp = await client.getStatus();
+      sessionStatus = String(statusResp?.status || '').toUpperCase();
+    } catch (statusErr) {
+      if (statusErr.statusCode === 404) {
+        try {
+          await client.startSession();
+          sessionStatus = 'STARTING';
+        } catch (startErr) {
+          if (startErr.statusCode === 404) {
+            return res.status(503).json({
+              error: `Servidor WAHA não respondeu corretamente em ${wahaBaseUrl}. Verifique se o WAHA está rodando ou configure a URL e API Key do WAHA nesta instância.`,
+            });
+          }
+          throw startErr;
+        }
+      } else {
+        throw statusErr;
+      }
+    }
+
+    if (sessionStatus === 'WORKING') {
+      await supabase
+        .from('whatsapp_instances')
+        .update({ status: 'connected', qr_code: null, updated_at: new Date().toISOString() })
+        .eq('id', req.params.id)
+        .eq('tenant_id', req.orgId);
+      return res.json({ success: true, status: 'connected', qr_code: null });
+    }
+
+    if (sessionStatus === 'STOPPED' || sessionStatus === 'FAILED') {
+      await client.startSession();
+    }
+
     const qr = await client.getQRCode();
-    res.json({ success: true, qr_code: qr?.value || qr?.data || qr });
+    const qrValue =
+      (typeof qr === 'string' ? qr : qr?.value || qr?.data || qr?.qr || null) || null;
+
+    if (qrValue) {
+      await supabase
+        .from('whatsapp_instances')
+        .update({ status: 'qr_pending', qr_code: qrValue, updated_at: new Date().toISOString() })
+        .eq('id', req.params.id)
+        .eq('tenant_id', req.orgId);
+    }
+
+    res.json({
+      success: true,
+      qr_code: qrValue,
+      status: qrValue ? 'qr_pending' : 'connecting',
+      expires_at: new Date(Date.now() + 45000).toISOString(),
+    });
   } catch (error) {
     logger.error('[WhatsApp WAHA] Erro ao obter QR Code:', error);
-    res.status(error.statusCode || 500).json({ error: error.message });
+    const msg = String(error?.message || '');
+    const isNetworkOrUnavailable =
+      error?.name === 'TimeoutError' ||
+      error?.code === 'ECONNREFUSED' ||
+      msg.includes('fetch failed') ||
+      msg.includes('aborted') ||
+      error?.statusCode === 404;
+
+    if (isNetworkOrUnavailable) {
+      return res.status(503).json({
+        error: `Servidor WAHA indisponível (${wahaBaseUrl || process.env.WAHA_DEFAULT_URL || 'não configurado'}). Inicie o serviço WAHA ou configure a URL/API Key do seu servidor WAHA na instância.`,
+      });
+    }
+    res.status(error.statusCode || 500).json({ error: error.message || 'Erro ao gerar QR Code' });
+  }
+};
+
+router.get('/instances/:id/qr', handleGetQRCode);
+router.get('/instances/:id/qrcode', handleGetQRCode);
+
+router.post('/instances/:id/pair-code', async (req, res) => {
+  try {
+    const phone = String(req.body?.phone || '').replace(/\D/g, '');
+    if (!phone) {
+      return res.status(400).json({ error: 'Informe um número de telefone válido (com DDI e DDD).' });
+    }
+    const { client } = await getWahaClient(req.params.id, req.orgId);
+    const result = await client.request(
+      `/api/${encodeURIComponent(client.session)}/auth/request-code`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ phoneNumber: phone }),
+      }
+    );
+    res.json({
+      success: true,
+      pairing_code: result?.code || result?.pairing_code || '',
+      phone,
+      expires_in: 60,
+    });
+  } catch (error) {
+    logger.error('[WhatsApp WAHA] Erro ao gerar código de pareamento:', error);
+    const msg = String(error?.message || '');
+    const isUnavailable =
+      error?.name === 'TimeoutError' ||
+      msg.includes('fetch failed') ||
+      error?.statusCode === 404;
+    if (isUnavailable) {
+      return res.status(503).json({
+        error: 'Servidor WAHA indisponível para gerar código de pareamento. Verifique se o WAHA está ativo e configurado.',
+      });
+    }
+    res.status(error.statusCode || 500).json({ error: error.message || 'Erro ao gerar código de pareamento' });
   }
 });
 

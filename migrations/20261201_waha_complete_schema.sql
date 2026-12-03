@@ -141,3 +141,4 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.whatsapp_chats TO authentic
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.whatsapp_messages TO authenticated;
 GRANT EXECUTE ON FUNCTION public.upsert_chat_from_cloud(UUID, TEXT, TEXT) TO service_role, authenticated;
 GRANT EXECUTE ON FUNCTION public.get_unread_count(UUID) TO service_role, authenticated;
+

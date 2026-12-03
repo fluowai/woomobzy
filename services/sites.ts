@@ -102,6 +102,27 @@ function generateSlug(name: string): string {
 }
 
 export const siteService = {
+  async publishProject(siteId: string): Promise<{ revision: any; publication: any }> {
+    const { data: site } = await supabase.from('sites').select('*').eq('id', siteId).single();
+    if (!site) throw new Error('Site não encontrado');
+    const { data: pages, error: pagesError } = await supabase.from('site_pages').select('*').eq('site_id', siteId).order('sort_order', { ascending: true });
+    if (pagesError) throw pagesError;
+    const { data: last } = await supabase.from('site_revisions').select('revision_number').eq('site_id', siteId).order('revision_number', { ascending: false }).limit(1).maybeSingle();
+    const revisionNumber = (last?.revision_number || 0) + 1;
+    const { data: revision, error: revisionError } = await supabase.from('site_revisions').insert({ site_id: siteId, revision_number: revisionNumber, snapshot: { site, pages }, status: 'published' }).select().single();
+    if (revisionError) throw revisionError;
+    const { data: publication, error: publicationError } = await supabase.from('site_publications').insert({ site_id: siteId, revision_id: revision.id, version: revisionNumber }).select().single();
+    if (publicationError) throw publicationError;
+    await supabase.from('sites').update({ active_publication_id: publication.id }).eq('id', siteId);
+    return { revision, publication };
+  },
+
+  async listPublications(siteId: string): Promise<any[]> {
+    const { data, error } = await supabase.from('site_publications').select('*').eq('site_id', siteId).order('published_at', { ascending: false });
+    if (error) throw error;
+    return data || [];
+  },
+
   async getByOrganization(orgId: string): Promise<Site | null> {
     const { data, error } = await supabase
       .from('sites')

@@ -476,8 +476,8 @@ export function getNavigationForProfile(
         path: '/urban/site',
         iconName: 'Globe',
         children: [
-          { id: 'site', label: 'Sites e Páginas', path: '/urban/site' },
-          { id: 'landing-pages', label: 'Criador de Páginas (LP)', path: '/urban/landing-pages' },
+          { id: 'site', label: 'Site', path: '/urban/site' },
+          { id: 'landing-pages', label: 'Landing Pages', path: '/urban/landing-pages' },
           { id: 'quiz', label: 'Quiz Interativo', path: '/urban/quiz' },
           { id: 'campaigns', label: 'Campanhas & Disparos', path: '/urban/whatsapp/campaigns' },
           { id: 'ai', label: 'Central de IA', path: '/urban/ai' },
@@ -583,8 +583,8 @@ export function getNavigationForProfile(
       path: '/rural/site',
       iconName: 'Globe',
       children: [
-        { id: 'site', label: 'Sites e Páginas', path: '/rural/site' },
-        { id: 'landing-pages', label: 'Criador de Páginas (LP)', path: '/rural/landing-pages' },
+        { id: 'site', label: 'Site', path: '/rural/site' },
+        { id: 'landing-pages', label: 'Landing Pages', path: '/rural/landing-pages' },
         { id: 'quiz', label: 'Quiz Qualificação Agro', path: '/rural/quiz' },
         { id: 'campaigns', label: 'Campanhas & Disparos', path: '/rural/whatsapp/campaigns' },
         { id: 'ai', label: 'Central de IA Agro', path: '/rural/ai' },

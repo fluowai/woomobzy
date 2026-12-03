@@ -7,6 +7,8 @@ import { getPlatformOriginList } from './platform-config.js';
 
 const staticAllowedOrigins = [
   ...getPlatformOriginList(),
+  'https://wooimob.wootech.com.br',
+  'https://www.wooimob.wootech.com.br',
   'https://okaimoveis.com.br',
   'https://www.okaimoveis.com.br',
   'https://fazendasbrasil.com',

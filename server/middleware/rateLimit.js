@@ -106,3 +106,19 @@ export const importLimiter = rateLimit({
     code: 'RATE_LIMIT_IMPORT',
   },
 });
+
+/** WhatsApp send (per tenant): max 30 messages per minute per organization */
+export const whatsappSendLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => {
+    // Rate limit per tenant/organization
+    return `whatsapp-send:${req.orgId || req.ip}`;
+  },
+  message: {
+    error: 'Limite de envio de mensagens WhatsApp atingido. Aguarde um minuto.',
+    code: 'RATE_LIMIT_WHATSAPP_SEND',
+  },
+});

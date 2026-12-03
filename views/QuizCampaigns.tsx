@@ -26,6 +26,8 @@ import {
   type QuizCampaign,
   type QuizSubmission,
 } from '../services/quiz';
+import { propertyService } from '../services/properties';
+import type { Property } from '../types';
 
 const urbanInitialForm = {
   title: 'Campanha locacao - apartamento',
@@ -108,6 +110,9 @@ const QuizCampaigns: React.FC = () => {
     QuizCampaign,
     'id' | 'created_at' | 'quiz_submissions'
   > | null>(null);
+  const [properties, setProperties] = useState<Property[]>([]);
+  const [selectedPropertyId, setSelectedPropertyId] = useState('');
+  const [generatingFromProperty, setGeneratingFromProperty] = useState(false);
 
   const loadCampaigns = async () => {
     try {
@@ -129,6 +134,11 @@ const QuizCampaigns: React.FC = () => {
     setGeneratedCampaign(null);
     setPdfFile(null);
   }, [pathname]);
+
+  useEffect(() => {
+    if (!showCreate) return;
+    propertyService.list(1, 100, matchProfile).then(setProperties).catch(() => setProperties([]));
+  }, [showCreate, matchProfile]);
 
   useEffect(() => {
     loadCampaigns();
@@ -280,6 +290,37 @@ const QuizCampaigns: React.FC = () => {
       );
     } finally {
       setGenerating(false);
+    }
+  };
+
+  const generateCampaignFromProperty = async () => {
+    if (!selectedPropertyId) {
+      toast.error('Selecione um imóvel para a IA analisar.');
+      return;
+    }
+    try {
+      setGeneratingFromProperty(true);
+      const property = properties.find((item) => item.id === selectedPropertyId);
+      const campaign = await quizService.generateFromProperty(selectedPropertyId, {
+        title: form.title,
+        whatsapp_number: form.whatsapp,
+        niche: matchProfile,
+        lead_source: sourceLabel,
+        qualification_threshold: form.threshold,
+      });
+      setGeneratedCampaign(campaign);
+      setForm((current) => ({
+        ...current,
+        title: campaign.title,
+        propertyLabel: campaign.property_label,
+        whatsapp: campaign.whatsapp_number,
+        threshold: campaign.qualification_threshold,
+      }));
+      toast.success(`IA criou um rascunho para ${property?.title || 'o imóvel selecionado'}. Revise antes de publicar.`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Não foi possível gerar o quiz pelo imóvel.');
+    } finally {
+      setGeneratingFromProperty(false);
     }
   };
 
@@ -611,6 +652,18 @@ const QuizCampaigns: React.FC = () => {
                                   </span>
                                 ))}
                               </div>
+              <div className="mt-5 border-t border-slate-200/80 pt-5">
+                <label className="block space-y-2 text-sm font-bold text-slate-700">
+                  <span>Ou selecione um imóvel para a IA criar o quiz</span>
+                  <select value={selectedPropertyId} onChange={(event) => setSelectedPropertyId(event.target.value)} className="h-11 w-full border border-slate-300 bg-white px-3 text-sm font-medium outline-none focus:border-orange-500">
+                    <option value="">Escolha um imóvel cadastrado</option>
+                    {properties.map((property) => <option key={property.id} value={property.id}>{property.title} — {property.location?.city || 'Sem cidade'}</option>)}
+                  </select>
+                </label>
+                <button type="button" disabled={generatingFromProperty || !selectedPropertyId} onClick={generateCampaignFromProperty} className="mt-3 inline-flex h-10 items-center gap-2 rounded-md bg-slate-900 px-4 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-40">
+                  {generatingFromProperty ? <Loader2 className="animate-spin" size={16} /> : <Wand2 size={16} />} Analisar imóvel e gerar quiz
+                </button>
+              </div>
                             </div>
                           </div>
                         </div>

@@ -1,6 +1,7 @@
 import { toolGateway } from './toolGateway.js';
 import { llmRouter } from './llmRouter.js';
 import { eventBus, EVENTS } from '../../lib/eventBus.js';
+import { logger } from '../../utils/logger.js';
 
 /**
  * Wootech AI Voz - Pipecat Runtime Abstraction
@@ -17,7 +18,7 @@ class PipecatRuntime {
    */
   async startSession(tenantId, agentId, connectionData) {
     const sessionId = crypto.randomUUID();
-    console.log(`[Pipecat] Starting session ${sessionId} for agent ${agentId} (Tenant: ${tenantId})`);
+    logger.info('[Pipecat] Starting session', { sessionId, agentId, tenantId });
 
     // In a real implementation, this sets up the WebRTC/WebSocket to the Pipecat container
     this.activeSessions.set(sessionId, {
@@ -45,7 +46,7 @@ class PipecatRuntime {
     const session = this.activeSessions.get(sessionId);
     if (!session) throw new Error('Session not found');
 
-    console.log(`[Pipecat] User: "${transcribedText}"`);
+    logger.info('[Pipecat] User input received', { sessionId });
     
     // Add to local context
     session.history.push({ role: 'user', content: transcribedText });
@@ -79,7 +80,7 @@ class PipecatRuntime {
       if (aiMessage.tool_calls) {
         for (const toolCall of aiMessage.tool_calls) {
           const args = JSON.parse(toolCall.function.arguments);
-          console.log(`[Pipecat] LLM requested tool: ${toolCall.function.name}`);
+          logger.info('[Pipecat] LLM requested tool', { toolName: toolCall.function.name, sessionId });
           
           // Execute via Gateway
           const toolResult = await toolGateway.executeTool(
@@ -104,12 +105,12 @@ class PipecatRuntime {
 
       // No tools, just text
       session.history.push(aiMessage);
-      console.log(`[Pipecat] AI: "${aiMessage.content}"`);
+      logger.info('[Pipecat] Response generated', { sessionId });
       
       return aiMessage.content; // Goes to TTS engine
       
     } catch (err) {
-      console.error('[Pipecat] Error processing audio input:', err);
+      logger.error('[Pipecat] Error processing audio input', { sessionId, error: err.message });
       return "Estou enfrentando problemas técnicos, um momento por favor.";
     }
   }

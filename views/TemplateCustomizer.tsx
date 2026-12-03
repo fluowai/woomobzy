@@ -1141,19 +1141,24 @@ const TemplateCustomizer: React.FC = () => {
                         updateSettings(localSettings);
 
                         const result = await callApi(
-                          '/api/whatsapp-proxy/test-connection',
+                          '/api/waha/credentials/validate',
                           {
                             method: 'POST',
+                            body: JSON.stringify({
+                              wahaUrl: config.baseUrl,
+                              wahaApiKey: config.token,
+                              wahaSession: config.instanceName || 'default',
+                            }),
                           }
                         );
 
-                        if (result.ok) {
+                        if (result.valid) {
                           toast.success(
-                            `Conexão estabelecida com sucesso!\nEstado: ${result.state || 'open'}`
+                            `Conexão WAHA estabelecida com sucesso!\nEstado: ${result.status || 'WORKING'}`
                           );
                         } else {
                           toast.info(
-                            `Instância encontrada, mas estado é: ${result.state || 'desconhecido'}`
+                            `Falha na validação WAHA: ${result.error || 'verifique os dados'}`
                           );
                         }
                       } catch (e: any) {

@@ -1,0 +1,292 @@
+version: '3.8'
+
+# ==============================================================================
+# WooImob (Woomobzy) — Stack de Produção para Portainer
+# Domínio principal: https://wooimob.wootech.com.br
+# WhatsApp Provider: WAHA (exclusivo)
+# ==============================================================================
+# Variáveis obrigatórias para preencher no Portainer (Environment variables):
+#   VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY,
+#   SUPABASE_JWT_SECRET, DATABASE_URL, SUPABASE_DB_URL,
+#   ENCRYPTION_KEY, EMAIL_ENCRYPTION_KEY,
+#   WAHA_API_KEY, WAHA_WEBHOOK_SECRET,
+#   RABBITMQ_ERLANG_COOKIE, RABBITMQ_DEFAULT_PASS, RABBITMQ_URL,
+#   MINIO_ENDPOINT, MINIO_PUBLIC_URL, MINIO_ACCESS_KEY, MINIO_SECRET_KEY
+# Opcionais (IA / Pagamentos / Assinatura / Docs):
+#   OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, GROQ_API_KEY,
+#   OPENROUTER_API_KEY, ASAAS_API_KEY, ASAAS_WEBHOOK_TOKEN,
+#   DOCUMENT_WEBHOOK_SECRET, SIGNATURE_WEBHOOK_SECRET, PLATFORM_IP
+# ==============================================================================
+
+services:
+  frontend:
+    image: ghcr.io/fluowai/woomobzy-frontend:latest
+    environment:
+      VITE_API_URL: 'same-origin'
+      VITE_WHATSAPP_API_URL: '/api/whatsapp'
+      VITE_WHATSAPP_WS_URL: '/api/whatsapp/ws'
+      VITE_SUPABASE_URL: '${VITE_SUPABASE_URL}'
+      VITE_SUPABASE_ANON_KEY: '${VITE_SUPABASE_ANON_KEY}'
+      VITE_MINIO_PUBLIC_URL: '${MINIO_PUBLIC_URL:-https://mypanel.wootech.com.br}'
+      VITE_PANEL_URL: 'https://wooimob.wootech.com.br'
+      VITE_PUBLIC_APP_URL: 'https://wooimob.wootech.com.br'
+      VITE_PLATFORM_IP: '${PLATFORM_IP:-}'
+    networks:
+      - woopanel1
+      - wooimob_internal
+    labels:
+      - 'traefik.enable=true'
+      - 'traefik.docker.network=woopanel1'
+      - 'traefik.http.routers.wooimob_frontend.rule=Host(`wooimob.wootech.com.br`)'
+      - 'traefik.http.routers.wooimob_frontend.entrypoints=websecure'
+      - 'traefik.http.routers.wooimob_frontend.tls.certresolver=letsencryptresolver'
+      - 'traefik.http.routers.wooimob_frontend.priority=1'
+      - 'traefik.http.routers.wooimob_frontend.service=wooimob_frontend'
+      - 'traefik.http.services.wooimob_frontend.loadbalancer.server.port=80'
+    restart: unless-stopped
+    logging:
+      driver: 'json-file'
+      options:
+        max-size: '50m'
+        max-file: '3'
+    healthcheck:
+      test: ['CMD', 'wget', '--no-verbose', '--tries=1', '--spider', 'http://127.0.0.1:80/']
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 512M
+        reservations:
+          cpus: '0.1'
+          memory: 128M
+
+  api:
+    image: ghcr.io/fluowai/woomobzy-api:latest
+    environment:
+      NODE_ENV: production
+      PORT: 3002
+      PLATFORM_IP: '${PLATFORM_IP:-207.58.153.219}'
+      PUBLIC_APP_URL: 'https://wooimob.wootech.com.br'
+      ALLOWED_ORIGINS: 'https://wooimob.wootech.com.br'
+      CORS_ORIGINS: 'https://wooimob.wootech.com.br'
+      # Supabase / Postgres
+      VITE_SUPABASE_URL: '${VITE_SUPABASE_URL}'
+      VITE_SUPABASE_ANON_KEY: '${VITE_SUPABASE_ANON_KEY}'
+      SUPABASE_SERVICE_ROLE_KEY: '${SUPABASE_SERVICE_ROLE_KEY}'
+      SUPABASE_JWT_SECRET: '${SUPABASE_JWT_SECRET}'
+      DATABASE_URL: '${DATABASE_URL}'
+      SUPABASE_DB_URL: '${SUPABASE_DB_URL}'
+      PGSSLMODE: require
+      # Criptografia
+      ENCRYPTION_KEY: '${ENCRYPTION_KEY}'
+      EMAIL_ENCRYPTION_KEY: '${EMAIL_ENCRYPTION_KEY}'
+      # WhatsApp (WAHA exclusivo)
+      WHATSAPP_PROVIDER: 'waha'
+      WAHA_DEFAULT_URL: 'http://waha:3000'
+      WAHA_API_KEY: '${WAHA_API_KEY}'
+      WAHA_WEBHOOK_SECRET: '${WAHA_WEBHOOK_SECRET}'
+      WHATSAPP_WEBHOOK_URL: 'http://api:3002'
+      WHATSAPP_AI_AUTOMATION: 'true'
+      # Microserviços internos
+      NODE_URL: 'http://api:3002'
+      AGRO_INTEL_URL: 'http://agro-intelligence:8000'
+      DOCUMENT_WORKER_URL: 'http://document-worker:8001'
+      DOCUMENT_WEBHOOK_SECRET: '${DOCUMENT_WEBHOOK_SECRET:-}'
+      SIGNATURE_WEBHOOK_SECRET: '${SIGNATURE_WEBHOOK_SECRET:-}'
+      # IA / Pagamentos
+      OPENAI_API_KEY: '${OPENAI_API_KEY:-}'
+      ANTHROPIC_API_KEY: '${ANTHROPIC_API_KEY:-}'
+      GEMINI_API_KEY: '${GEMINI_API_KEY:-}'
+      GROQ_API_KEY: '${GROQ_API_KEY:-}'
+      OPENROUTER_API_KEY: '${OPENROUTER_API_KEY:-}'
+      ASAAS_API_KEY: '${ASAAS_API_KEY:-}'
+      ASAAS_ENVIRONMENT: '${ASAAS_ENVIRONMENT:-production}'
+      ASAAS_WEBHOOK_TOKEN: '${ASAAS_WEBHOOK_TOKEN:-}'
+      # Filas / Cache
+      REDIS_URL: 'redis://redis:6379'
+      RABBITMQ_URL: '${RABBITMQ_URL}'
+      # Storage MinIO
+      MEDIA_STORAGE_PROVIDER: 'minio'
+      MINIO_ENDPOINT: '${MINIO_ENDPOINT}'
+      MINIO_PUBLIC_URL: '${MINIO_PUBLIC_URL}'
+      MINIO_ACCESS_KEY: '${MINIO_ACCESS_KEY}'
+      MINIO_SECRET_KEY: '${MINIO_SECRET_KEY}'
+      MINIO_REGION: '${MINIO_REGION:-us-east-1}'
+      MINIO_MEDIA_BUCKET: '${MINIO_MEDIA_BUCKET:-imobzy-media}'
+      MINIO_DOCUMENTS_BUCKET: '${MINIO_DOCUMENTS_BUCKET:-imobzy-documents}'
+      MINIO_WHATSAPP_BUCKET: '${MINIO_WHATSAPP_BUCKET:-whatsapp-media}'
+      MINIO_EXPORTS_BUCKET: '${MINIO_EXPORTS_BUCKET:-imobzy-exports}'
+      MINIO_BACKUPS_BUCKET: '${MINIO_BACKUPS_BUCKET:-imobzy-backups}'
+      # Traefik Dynamic Domains
+      TRAEFIK_DYNAMIC_DIR: '/app/traefik/dynamic'
+      TRAEFIK_FRONTEND_SERVICE: 'wooimob_frontend@docker'
+      TRAEFIK_API_SERVICE: 'wooimob_api@docker'
+    depends_on:
+      waha:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+      - imobzy_traefik_dynamic:/app/traefik/dynamic
+    networks:
+      - woopanel1
+      - wooimob_internal
+    labels:
+      - 'traefik.enable=true'
+      - 'traefik.docker.network=woopanel1'
+      - 'traefik.http.routers.wooimob_api.rule=Host(`wooimob.wootech.com.br`) && PathPrefix(`/api`)'
+      - 'traefik.http.routers.wooimob_api.entrypoints=websecure'
+      - 'traefik.http.routers.wooimob_api.tls.certresolver=letsencryptresolver'
+      - 'traefik.http.routers.wooimob_api.priority=10'
+      - 'traefik.http.routers.wooimob_api.service=wooimob_api'
+      - 'traefik.http.services.wooimob_api.loadbalancer.server.port=3002'
+    restart: unless-stopped
+    logging:
+      driver: 'json-file'
+      options:
+        max-size: '50m'
+        max-file: '3'
+    healthcheck:
+      test: ['CMD-SHELL', 'node -e "fetch(\"http://127.0.0.1:3002/health\").then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 25s
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 2048M
+        reservations:
+          cpus: '0.2'
+          memory: 256M
+
+  waha:
+    image: devlikeapro/waha:latest
+    environment:
+      WHATSAPP_DEFAULT_ENGINE: '${WAHA_ENGINE:-WEBJS}'
+      WAHA_API_KEY: '${WAHA_API_KEY}'
+      WAHA_PRINT_QR: 'false'
+      WHATSAPP_HOOK_URL: 'http://api:3002/api/waha/webhook/default'
+      WHATSAPP_HOOK_EVENTS: 'message,message.ack,message.revoked,session.status'
+      WHATSAPP_HOOK_CUSTOM_HEADERS: 'x-waha-webhook-secret:${WAHA_WEBHOOK_SECRET}'
+      WHATSAPP_RESTART_ALL_SESSIONS: 'true'
+    volumes:
+      - wooimob_waha_sessions:/app/.sessions
+    networks:
+      - wooimob_internal
+    restart: unless-stopped
+    logging:
+      driver: 'json-file'
+      options:
+        max-size: '50m'
+        max-file: '3'
+    healthcheck:
+      test: ['CMD-SHELL', 'wget --no-verbose --tries=1 --spider http://127.0.0.1:3000/api/sessions || exit 1']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: '1.5'
+          memory: 1536M
+        reservations:
+          cpus: '0.2'
+          memory: 256M
+
+  redis:
+    image: redis:7-alpine
+    command: ['redis-server', '--appendonly', 'yes']
+    volumes:
+      - wooimob_redis_data:/data
+    networks:
+      - wooimob_internal
+    restart: unless-stopped
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    hostname: rabbitmq-wooimob
+    environment:
+      RABBITMQ_ERLANG_COOKIE: '${RABBITMQ_ERLANG_COOKIE}'
+      RABBITMQ_DEFAULT_USER: '${RABBITMQ_DEFAULT_USER:-imobzy}'
+      RABBITMQ_DEFAULT_PASS: '${RABBITMQ_DEFAULT_PASS}'
+      RABBITMQ_NODENAME: 'rabbit@rabbitmq-wooimob'
+    entrypoint: >
+      sh -c "
+        echo -n \"$RABBITMQ_ERLANG_COOKIE\" > /var/lib/rabbitmq/.erlang.cookie &&
+        chmod 400 /var/lib/rabbitmq/.erlang.cookie &&
+        exec docker-entrypoint.sh rabbitmq-server
+      "
+    volumes:
+      - wooimob_rabbitmq_data:/var/lib/rabbitmq
+    networks:
+      - wooimob_internal
+    restart: unless-stopped
+    healthcheck:
+      test: ['CMD-SHELL', 'rabbitmq-diagnostics -q ping']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 512M
+
+  agro-intelligence:
+    image: ghcr.io/fluowai/woomobzy-agro:latest
+    networks:
+      - wooimob_internal
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1024M
+
+  document-worker:
+    image: ghcr.io/fluowai/woomobzy-document-worker:latest
+    environment:
+      GEMINI_API_KEY: '${GEMINI_API_KEY:-}'
+      DOCUMENT_WEBHOOK_SECRET: '${DOCUMENT_WEBHOOK_SECRET:-}'
+      API_BASE_URL: 'http://api:3002'
+    networks:
+      - wooimob_internal
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1024M
+
+volumes:
+  wooimob_waha_sessions:
+  wooimob_redis_data:
+  wooimob_rabbitmq_data:
+  imobzy_traefik_dynamic:
+    external: true
+
+networks:
+  woopanel1:
+    external: true
+  wooimob_internal:
+    driver: bridge

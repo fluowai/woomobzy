@@ -19,6 +19,26 @@ import { Property } from '../types';
 // ============================================
 
 export const landingPageService = {
+  async publishImmutable(id: string): Promise<LandingPage> {
+    const page = await this.getById(id);
+    const { data: latest } = await supabase
+      .from('landing_page_revisions')
+      .select('revision_number')
+      .eq('landing_page_id', id)
+      .order('revision_number', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    const revisionNumber = (latest?.revision_number || 0) + 1;
+    const { error } = await supabase.from('landing_page_revisions').insert({
+      landing_page_id: id,
+      revision_number: revisionNumber,
+      snapshot: page,
+      status: 'published',
+    });
+    if (error) throw error;
+    return this.publish(id);
+  },
+
   // ============================================
   // CRUD OPERATIONS
   // ============================================

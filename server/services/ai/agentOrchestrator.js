@@ -1,6 +1,12 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { getSupabaseServer } from '../../lib/supabase-server.js';
 import { matchLeadProperties } from '../leadPropertyMatcher.js';
+import { logger } from '../../utils/logger.js';
+
+/**
+ * @deprecated Legacy compatibility module. Active conversation routes use
+ * AgentRuntime + PolicyEngine. Do not add new production callers here.
+ */
 
 const allTools = [
   {
@@ -225,7 +231,7 @@ export class AgentOrchestrator {
           .from('properties')
           .select('id, title, price, city, bedrooms')
           .eq('organization_id', organizationId)
-          .eq('status', 'ativo');
+          .in('status', ['ativo', 'active']);
 
         if (args.tipo) query = query.ilike('property_type', `%${args.tipo}%`);
         if (args.cidade) query = query.ilike('city', `%${args.cidade}%`);
@@ -367,7 +373,7 @@ export class AgentOrchestrator {
 
       return { erro: `Ferramenta ${name} desconhecida.` };
     } catch (err) {
-      console.error('[AgentOrchestrator] Erro na tool', name, err);
+      logger.error('[AgentOrchestrator] Erro na tool', { name, error: err.message });
       return { erro: err.message };
     }
   }

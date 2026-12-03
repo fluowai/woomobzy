@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useSettings } from '@/context/SettingsContext';
-import { supabase } from '@/services/supabase';
+import { callApi } from '@/src/lib/api';
 import { logger } from '@/utils/logger';
 import { RentalsContractEditor } from './RentalsContractEditor';
 
@@ -66,24 +66,17 @@ export function RentalsManagement() {
 
   const fetchData = useCallback(async () => {
     try {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      const headers = { Authorization: `Bearer ${session?.access_token}` };
-
-      const [leasesRes, dashboardRes] = await Promise.all([
-        fetch('/api/locacao/leases', { headers }),
-        fetch('/api/locacao/dashboard/resumo', { headers }),
+      const [leasesData, dashData] = await Promise.all([
+        callApi('/api/locacao/leases'),
+        callApi('/api/locacao/dashboard/resumo'),
       ]);
 
-      const leasesData = await leasesRes.json();
-      if (leasesData.success) {
+      if (leasesData?.success) {
         setLeases(leasesData.data);
       }
 
-      const dashData = await dashboardRes.json();
-      if (dashData.success) {
-        const allLeases = leasesData.data || [];
+      if (dashData?.success) {
+        const allLeases = leasesData?.data || [];
         const pendingSigs = allLeases.filter(
           (l: Lease) =>
             l.signature_status === 'pending_signatures' ||

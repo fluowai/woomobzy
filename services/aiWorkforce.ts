@@ -206,6 +206,40 @@ export const getOperationMetrics = async (
   return data.metrics;
 };
 
+export const evaluateOperationHealth = async (
+  id: string,
+  periodHours = 24
+): Promise<{
+  operationId: string;
+  healthScore: number;
+  agents: Array<{ agentId: string; healthStatus: string; metrics: Record<string, number | string> }>;
+  evaluatedAt: string;
+}> => {
+  const data = await callApi(`/api/ai/operations/${id}/health/evaluate`, {
+    method: 'POST',
+    body: JSON.stringify({ periodHours })
+  });
+  return data.health;
+};
+
+export const listApprovalTasks = async (id: string): Promise<Array<Record<string, unknown>>> => {
+  const data = await callApi(`/api/ai/operations/${id}/tasks/approvals`);
+  return data.tasks || [];
+};
+
+export const approveTask = async (operationId: string, taskId: string): Promise<Record<string, unknown>> => {
+  const data = await callApi(`/api/ai/operations/${operationId}/tasks/${taskId}/approve`, { method: 'POST' });
+  return data.task;
+};
+
+export const rejectTask = async (operationId: string, taskId: string, reason?: string): Promise<Record<string, unknown>> => {
+  const data = await callApi(`/api/ai/operations/${operationId}/tasks/${taskId}/reject`, {
+    method: 'POST',
+    body: JSON.stringify({ reason })
+  });
+  return data.task;
+};
+
 export const getOperationLogs = async (
   id: string,
   params: { status?: string; q?: string; limit?: number } = {}

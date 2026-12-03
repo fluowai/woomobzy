@@ -2,6 +2,7 @@ import { OpenAI } from 'openai';
 import { Groq } from 'groq-sdk';
 import { Anthropic } from '@anthropic-ai/sdk';
 import { getSupabaseServer } from '../../lib/supabase-server.js';
+import { logger } from '../../utils/logger.js';
 
 /**
  * Wootech AI Router
@@ -59,7 +60,7 @@ class WootechLLMRouter {
     let lastError = null;
 
     for (const provider of providersToTry) {
-      console.log(`[LLMRouter] Attempting chat completion with provider: ${provider}`);
+      logger.info('[LLMRouter] Attempting chat completion', { provider });
       const startTime = Date.now();
       
       try {
@@ -85,7 +86,7 @@ class WootechLLMRouter {
         }
 
         const latency = Date.now() - startTime;
-        console.log(`[LLMRouter] Success via ${provider} (Latency: ${latency}ms)`);
+      logger.info('[LLMRouter] Provider success', { provider, latency });
         
         // Return structured result + telemetry
         return {
@@ -100,7 +101,7 @@ class WootechLLMRouter {
         };
 
       } catch (err) {
-        console.warn(`[LLMRouter] Provider ${provider} failed:`, err.message);
+      logger.warn('[LLMRouter] Provider failed', { provider, error: err.message });
         lastError = err;
         // Continue loop to try next fallback
       }

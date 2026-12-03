@@ -1,5 +1,6 @@
 import { EventEmitter } from 'events';
 import crypto from 'crypto';
+import { logger } from '../utils/logger.js';
 
 /**
  * Wootech Global Event Bus
@@ -21,7 +22,7 @@ class WootechEventBus extends EventEmitter {
    */
   publish(topic, payload) {
     if (!payload.tenant_id) {
-      console.warn(`[EventBus] Warning: Published event '${topic}' without tenant_id!`);
+      logger.warn('[EventBus] Event without tenant_id', { topic });
     }
     
     const eventData = {
@@ -30,7 +31,7 @@ class WootechEventBus extends EventEmitter {
       correlation_id: payload.correlation_id || crypto.randomUUID(),
     };
 
-    console.log(`[EventBus] Published -> ${topic} (Correlation: ${eventData.correlation_id})`);
+    logger.info('[EventBus] Published', { topic, correlationId: eventData.correlation_id });
     this.emit(topic, eventData);
   }
 
@@ -40,12 +41,12 @@ class WootechEventBus extends EventEmitter {
    * @param {function} handler 
    */
   subscribe(topic, handler) {
-    console.log(`[EventBus] Subscribed <- ${topic}`);
+    logger.info('[EventBus] Subscribed', { topic });
     this.on(topic, async (payload) => {
       try {
         await handler(payload);
       } catch (error) {
-        console.error(`[EventBus] Error handling event '${topic}':`, error);
+        logger.error('[EventBus] Error handling event', { topic, error: error.message });
       }
     });
   }
@@ -84,5 +85,8 @@ export const EVENTS = {
   },
   APPOINTMENT: {
     CREATED: 'appointment.created'
+  },
+  COMMUNICATION: {
+    OUTBOUND_QUEUED: 'communication.outbound.queued'
   }
 };

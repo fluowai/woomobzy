@@ -1,6 +1,6 @@
 import { logger } from '@/utils/logger';
 import React, { useState, useEffect } from 'react';
-import { instanceApi, cloudCredentialsApi, type Instance } from './hooks/api';
+import { instanceApi, wahaCredentialsApi, type Instance } from './hooks/api';
 import QRCodeModal from './QRCodeModal';
 import { usePlans } from '../../context/PlansContext';
 import {
@@ -24,7 +24,7 @@ const InstanceManager: React.FC<InstanceManagerProps> = ({
 }) => {
   const [instances, setInstances] = useState<Instance[]>(initialInstances);
   const [newName, setNewName] = useState('');
-  const [newProvider, setNewProvider] = useState<'whatsmeow' | 'waha' | 'cloudapi'>('whatsmeow');
+  const [newProvider, setNewProvider] = useState<'waha'>('waha');
   const [creating, setCreating] = useState(false);
   const [qrInstance, setQrInstance] = useState<Instance | null>(null);
   const [error, setError] = useState('');
@@ -42,6 +42,16 @@ const InstanceManager: React.FC<InstanceManagerProps> = ({
   });
   const [savingCreds, setSavingCreds] = useState(false);
   const [credSuccess, setCredSuccess] = useState(false);
+
+  // WAHA credential form
+  const [wahaCredInstance, setWahaCredInstance] = useState<Instance | null>(null);
+  const [wahaForm, setWahaForm] = useState({
+    wahaUrl: '',
+    wahaApiKey: '',
+    wahaSession: 'default',
+  });
+  const [savingWahaCreds, setSavingWahaCreds] = useState(false);
+  const [wahaCredSuccess, setWahaCredSuccess] = useState(false);
 
   useEffect(() => {
     refreshInstances();
@@ -85,14 +95,9 @@ const InstanceManager: React.FC<InstanceManagerProps> = ({
       setInstances((prev) => [inst, ...prev]);
       setNewName('');
 
-      if (newProvider === 'cloudapi') {
-        setCloudCredInstance(inst);
-        setCloudForm({ phoneNumberId: '', businessAccountId: '', appId: '', appSecret: '', accessToken: '', webVerifyToken: '' });
-        setCredSuccess(false);
-      } else {
-        onInstanceCreated();
-        setQrInstance(inst);
-      }
+      setWahaCredInstance(inst);
+      setWahaForm({ wahaUrl: '', wahaApiKey: '', wahaSession: 'default' });
+      setWahaCredSuccess(false);
     } catch (err: any) {
       setError(err.message || 'Erro ao criar instância');
     } finally {
@@ -101,30 +106,34 @@ const InstanceManager: React.FC<InstanceManagerProps> = ({
   };
 
   const handleSaveCredentials = async () => {
-    if (!cloudCredInstance) return;
-    if (!cloudForm.phoneNumberId || !cloudForm.businessAccountId || !cloudForm.appId || !cloudForm.appSecret || !cloudForm.accessToken) {
-      setError('Preencha todos os campos de credenciais');
+    setError('Meta Cloud API foi desativada. Utilize WAHA.');
+  };
+
+  const handleSaveWahaCredentials = async () => {
+    if (!wahaCredInstance) return;
+    if (!wahaForm.wahaUrl) {
+      setError('URL do WAHA é obrigatória');
       return;
     }
 
-    setSavingCreds(true);
+    setSavingWahaCreds(true);
     setError('');
     try {
-      await cloudCredentialsApi.save({
-        instanceId: cloudCredInstance.id,
-        ...cloudForm,
+      await wahaCredentialsApi.save({
+        instanceId: wahaCredInstance.id,
+        ...wahaForm,
       });
-      setCredSuccess(true);
+      setWahaCredSuccess(true);
       setTimeout(() => {
-        setCloudCredInstance(null);
-        setCredSuccess(false);
+        setWahaCredInstance(null);
+        setWahaCredSuccess(false);
         onInstanceCreated();
         refreshInstances();
       }, 1500);
     } catch (err: any) {
-      setError(err.message || 'Erro ao salvar credenciais');
+      setError(err.message || 'Erro ao salvar credenciais WAHA');
     } finally {
-      setSavingCreds(false);
+      setSavingWahaCreds(false);
     }
   };
 
@@ -141,32 +150,19 @@ const InstanceManager: React.FC<InstanceManagerProps> = ({
   };
 
   const handleConnect = async (inst: Instance) => {
-    if (inst.provider === 'cloudapi') {
-      setCloudCredInstance(inst);
-      setCredSuccess(false);
-      try {
-        const creds = await cloudCredentialsApi.get(inst.id);
-        if (creds?.data) {
-          setCloudForm({
-            phoneNumberId: creds.data.phone_number_id || '',
-            businessAccountId: creds.data.business_account_id || '',
-            appId: creds.data.app_id || '',
-            appSecret: '',
-            accessToken: '',
-            webVerifyToken: creds.data.webhook_verify_token || '',
-          });
-        }
-      } catch {
-        setCloudForm({ phoneNumberId: '', businessAccountId: '', appId: '', appSecret: '', accessToken: '', webVerifyToken: '' });
-      }
-      return;
-    }
-
+    setWahaCredInstance(inst);
+    setWahaCredSuccess(false);
     try {
-      await instanceApi.connect(inst.id);
-      setQrInstance(inst);
-    } catch (err: any) {
-      setError(err.message || 'Erro ao conectar');
+      const creds = await wahaCredentialsApi.get(inst.id);
+      if (creds?.data) {
+        setWahaForm({
+          wahaUrl: creds.data.wahaUrl || creds.data.waha_url || '',
+          wahaApiKey: '',
+          wahaSession: creds.data.wahaSession || creds.data.waha_session || 'default',
+        });
+      }
+    } catch {
+      setWahaForm({ wahaUrl: '', wahaApiKey: '', wahaSession: 'default' });
     }
   };
 
@@ -216,6 +212,13 @@ const InstanceManager: React.FC<InstanceManagerProps> = ({
         </span>
       );
     }
+    if (provider === 'waha') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-purple-500/20 text-purple-400">
+          <Cloud size={10} /> WAHA (BETA)
+        </span>
+      );
+    }
     return null;
   };
 
@@ -244,13 +247,11 @@ const InstanceManager: React.FC<InstanceManagerProps> = ({
             <div className="flex flex-col sm:flex-row items-center gap-3 w-full sm:w-auto">
               <select
                 value={newProvider}
-                onChange={(e) => setNewProvider(e.target.value as 'whatsmeow' | 'waha' | 'cloudapi')}
+                onChange={(e) => setNewProvider(e.target.value as 'waha')}
                 className="w-full sm:w-auto bg-gray-800 border border-gray-700 text-white rounded-lg px-4 py-2 focus:outline-none focus:border-green-500"
                 disabled={creating || isLimitReached}
               >
-                <option value="whatsmeow">WooTech 1 (Estável)</option>
-                <option value="waha">WooTech 2 (BETA)</option>
-                <option value="cloudapi">Meta Cloud API (Oficial)</option>
+                <option value="waha">WAHA (WhatsApp HTTP API)</option>
               </select>
               <div className="flex items-center gap-3 w-full sm:w-auto">
                 <input
@@ -323,15 +324,7 @@ const InstanceManager: React.FC<InstanceManagerProps> = ({
                   </div>
 
                   <div className="wa-inst-actions">
-                    {inst.provider === 'cloudapi' ? (
-                      <button
-                        onClick={() => handleConnect(inst)}
-                        className="wa-inst-btn connect"
-                        title="Configurar Credenciais"
-                      >
-                        <Key size={14} />
-                      </button>
-                    ) : inst.status === 'connected' ? (
+                    {inst.status === 'connected' ? (
                       <button
                         onClick={() => handleLogout(inst.id)}
                         className="wa-inst-btn logout"
@@ -495,6 +488,97 @@ const InstanceManager: React.FC<InstanceManagerProps> = ({
                     className="flex-1 flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg disabled:opacity-50"
                   >
                     {savingCreds ? <Loader2 className="animate-spin" size={16} /> : <Key size={16} />}
+                    Salvar Credenciais
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* WAHA Credentials Modal */}
+      {wahaCredInstance && (
+        <div className="modal-overlay" onClick={() => setWahaCredInstance(null)}>
+          <div className="wa-modal max-w-lg" onClick={(e) => e.stopPropagation()}>
+            <div className="wa-modal-header">
+              <div className="wa-modal-title">
+                <Cloud size={22} className="text-purple-500" />
+                <h2>Credenciais WAHA (WhatsApp HTTP API)</h2>
+              </div>
+              <button onClick={() => setWahaCredInstance(null)} className="wa-icon-btn">
+                <X size={20} />
+              </button>
+            </div>
+
+            <p className="text-gray-400 text-sm mb-4">
+              Configure as credenciais do seu servidor WAHA para a instância <strong className="text-white">{wahaCredInstance.name}</strong>.
+            </p>
+
+            {wahaCredSuccess ? (
+              <div className="flex items-center gap-2 text-green-400 bg-green-500/10 p-4 rounded-lg">
+                <CheckCircle size={20} />
+                <span>Credenciais salvas com sucesso!</span>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-sm text-gray-400 mb-1">WAHA Server URL</label>
+                  <input
+                    type="text"
+                    value={wahaForm.wahaUrl}
+                    onChange={(e) => setWahaForm({ ...wahaForm, wahaUrl: e.target.value })}
+                    className="w-full bg-gray-800 border border-gray-700 text-white rounded-lg px-4 py-2 text-sm"
+                    placeholder="Ex: http://localhost:3000"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm text-gray-400 mb-1">API Key (opcional)</label>
+                  <input
+                    type="password"
+                    value={wahaForm.wahaApiKey}
+                    onChange={(e) => setWahaForm({ ...wahaForm, wahaApiKey: e.target.value })}
+                    className="w-full bg-gray-800 border border-gray-700 text-white rounded-lg px-4 py-2 text-sm"
+                    placeholder="Deixe em branco se não usa autenticação"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm text-gray-400 mb-1">Session Name</label>
+                  <input
+                    type="text"
+                    value={wahaForm.wahaSession}
+                    onChange={(e) => setWahaForm({ ...wahaForm, wahaSession: e.target.value })}
+                    className="w-full bg-gray-800 border border-gray-700 text-white rounded-lg px-4 py-2 text-sm"
+                    placeholder="default"
+                  />
+                  <p className="text-xs text-gray-500 mt-1">
+                    Nome da sessão no WAHA (padrão: "default")
+                  </p>
+                </div>
+
+                <div className="bg-purple-500/10 border border-purple-500/30 rounded-lg p-3 text-sm text-purple-300">
+                  <p className="font-medium mb-1">Sobre o WAHA:</p>
+                  <ul className="list-disc list-inside text-xs text-purple-400/80 space-y-0.5">
+                    <li>WAHA é um servidor WhatsApp HTTP API não oficial (whatsapp-http-api)</li>
+                    <li>Execute com Docker: <code className="bg-gray-700 px-1 rounded">docker run -p 3000:3000 devlikeapro/waha</code></li>
+                    <li>Documentação: <a href="https://waha.devlike.pro" target="_blank" rel="noopener" className="underline">waha.devlike.pro</a></li>
+                    <li>Webhook URL: <code className="bg-gray-700 px-1 rounded">{window.location.origin}/api/waha/webhook/INSTANCE_ID</code></li>
+                  </ul>
+                </div>
+
+                <div className="flex gap-3 pt-2">
+                  <button
+                    onClick={() => setWahaCredInstance(null)}
+                    className="flex-1 px-4 py-2 bg-gray-700 hover:bg-gray-600 text-white rounded-lg"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    onClick={handleSaveWahaCredentials}
+                    disabled={savingWahaCreds}
+                    className="flex-1 flex items-center justify-center gap-2 bg-purple-600 hover:bg-purple-700 text-white px-4 py-2 rounded-lg disabled:opacity-50"
+                  >
+                    {savingWahaCreds ? <Loader2 className="animate-spin" size={16} /> : <Key size={16} />}
                     Salvar Credenciais
                   </button>
                 </div>

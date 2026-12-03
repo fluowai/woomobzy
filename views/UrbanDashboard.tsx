@@ -40,6 +40,8 @@ const URBAN_TYPES = [
 const UrbanDashboard: React.FC = () => {
   const navigate = useNavigate();
   const { profile } = useAuth();
+  const [properties, setProperties] = useState<any[]>([]);
+  const [leads, setLeads] = useState<any[]>([]);
   const [propertyCount, setPropertyCount] = useState(0);
   const [leadCount, setLeadCount] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -50,18 +52,26 @@ const UrbanDashboard: React.FC = () => {
     const loadData = async () => {
       try {
         const organizationId = profile.organization_id;
-        const { count: pCount } = await supabase
-          .from('properties')
-          .select('id', { count: 'exact' })
-          .eq('organization_id', organizationId);
+        const [{ data: propRows, count: pCount }, { data: leadRows, count: lCount }] =
+          await Promise.all([
+            supabase
+              .from('properties')
+              .select('id, property_type, price, status, created_at', { count: 'exact' })
+              .eq('organization_id', organizationId),
+            supabase
+              .from('leads')
+              .select('id, name, source, status, interest, budget, notes, created_at', {
+                count: 'exact',
+              })
+              .eq('organization_id', organizationId)
+              .order('created_at', { ascending: false })
+              .limit(200),
+          ]);
 
-        const { count: lCount } = await supabase
-          .from('leads')
-          .select('id', { count: 'exact' })
-          .eq('organization_id', organizationId);
-
-        setPropertyCount(pCount || 0);
-        setLeadCount(lCount || 0);
+        setProperties(propRows || []);
+        setLeads(leadRows || []);
+        setPropertyCount(pCount || (propRows || []).length);
+        setLeadCount(lCount || (leadRows || []).length);
       } catch (err) {
         logger.error('UrbanDashboard load error:', err);
       } finally {
@@ -75,108 +85,128 @@ const UrbanDashboard: React.FC = () => {
   const displayName =
     profile?.full_name?.split(' ')[0] ||
     (profile as any)?.name?.split(' ')[0] ||
-    'Paulo';
+    'Gestor';
 
-  // KPIs matching Image 4 (Urbano)
+  const thirtyDaysAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
+  const newDealsCount = leads.filter(
+    (l) => l.created_at && new Date(l.created_at).getTime() >= thirtyDaysAgo
+  ).length;
+  const negotiatingLeads = leads.filter((l) => {
+    const s = (l.status || '').toLowerCase();
+    return s.includes('negocia') || s.includes('propost') || s.includes('qualif');
+  });
+  const totalNegotiatingValue = negotiatingLeads.reduce(
+    (sum, l) => sum + (Number(l.budget) || 0),
+    0
+  );
+  const formattedPipelineValue =
+    totalNegotiatingValue >= 1_000_000
+      ? `R$ ${(totalNegotiatingValue / 1_000_000).toFixed(1).replace('.', ',')} mi`
+      : totalNegotiatingValue > 0
+        ? totalNegotiatingValue.toLocaleString('pt-BR', {
+            style: 'currency',
+            currency: 'BRL',
+            maximumFractionDigits: 0,
+          })
+        : 'R$ 0';
+
   const kpis = [
     {
       label: 'Leads',
-      value: leadCount > 0 ? String(leadCount) : '128',
-      change: '+22% este mês',
+      value: String(leadCount),
+      change: `${newDealsCount} nos últimos 30 dias`,
       color: 'text-emerald-400',
       barColor: '#10b981',
     },
     {
       label: 'Imóveis Ativos',
-      value: propertyCount > 0 ? String(propertyCount) : '342',
-      change: '+15% este mês',
+      value: String(propertyCount),
+      change: 'Carteira atual',
       color: 'text-orange-400',
       barColor: '#ff6a00',
     },
     {
       label: 'Novos Negócios',
-      value: '41',
-      change: '+20% este mês',
+      value: String(newDealsCount),
+      change: 'Últimos 30 dias',
       color: 'text-blue-400',
       barColor: '#3b82f6',
     },
     {
       label: 'Em Negociação',
-      value: '16',
-      change: '+25% este mês',
+      value: String(negotiatingLeads.length),
+      change: 'Funil ativo',
       color: 'text-purple-400',
       barColor: '#8b5cf6',
     },
     {
       label: 'Valor em Negociação',
-      value: 'R$ 18,7 mi',
-      change: '+42% este mês',
+      value: formattedPipelineValue,
+      change: 'Orçamento estimado',
       color: 'text-amber-400',
       barColor: '#f59e0b',
     },
   ];
 
-  // Funil de Vendas data matching Image 4
+  const baseTotal = Math.max(leadCount, 1);
+  const countByStage = (keywords: string[]) =>
+    leads.filter((l) =>
+      keywords.some((k) => (l.status || '').toLowerCase().includes(k))
+    ).length;
+  const stageProspeccao = countByStage(['contato', 'contact', 'prospec', 'qualif']);
+  const stageVisitas = countByStage(['visit']);
+  const stageProposta = countByStage(['propost', 'negocia']);
+  const stageFechamento = countByStage(['fech', 'won', 'ganho', 'convert']);
+
   const funnelStages = [
-    { label: 'Leads', count: 128, percentage: 100, color: 'from-[#3b82f6] to-[#60a5fa]' },
-    { label: 'Prospecção', count: 76, percentage: 59, color: 'from-[#8b5cf6] to-[#a78bfa]' },
-    { label: 'Visitas', count: 42, percentage: 33, color: 'from-[#10b981] to-[#34d399]' },
-    { label: 'Proposta', count: 22, percentage: 17, color: 'from-[#f59e0b] to-[#fbbf24]' },
-    { label: 'Fechamento', count: 8, percentage: 6, color: 'from-[#ff5500] to-[#ff7a1a]' },
+    { label: 'Leads', count: leadCount, percentage: leadCount > 0 ? 100 : 0, color: 'from-[#3b82f6] to-[#60a5fa]' },
+    { label: 'Prospecção', count: stageProspeccao, percentage: Math.round((stageProspeccao / baseTotal) * 100), color: 'from-[#8b5cf6] to-[#a78bfa]' },
+    { label: 'Visitas', count: stageVisitas, percentage: Math.round((stageVisitas / baseTotal) * 100), color: 'from-[#10b981] to-[#34d399]' },
+    { label: 'Proposta', count: stageProposta, percentage: Math.round((stageProposta / baseTotal) * 100), color: 'from-[#f59e0b] to-[#fbbf24]' },
+    { label: 'Fechamento', count: stageFechamento, percentage: Math.round((stageFechamento / baseTotal) * 100), color: 'from-[#ff5500] to-[#ff7a1a]' },
   ];
 
-  // Imóveis por Tipo data matching Image 4
-  const propertyTypeData = [
-    { name: 'Apartamentos', value: 52, color: '#ff6a00' },
-    { name: 'Casas', value: 24, color: '#ffaa33' },
-    { name: 'Comerciais', value: 12, color: '#8b5cf6' },
-    { name: 'Terrenos', value: 8, color: '#10b981' },
-    { name: 'Outros', value: 4, color: '#3b82f6' },
-  ];
+  const TYPE_COLORS = ['#ff6a00', '#ffaa33', '#8b5cf6', '#10b981', '#3b82f6'];
+  const typeCounts = properties.reduce<Record<string, number>>((acc, p) => {
+    const t = (p.property_type || 'Outros').trim();
+    acc[t] = (acc[t] || 0) + 1;
+    return acc;
+  }, {});
+  const totalTypes = Object.values(typeCounts).reduce((a, b) => a + b, 0);
+  const propertyTypeData =
+    totalTypes > 0
+      ? Object.entries(typeCounts)
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 5)
+          .map(([name, count], idx) => ({
+            name,
+            value: Math.round((count / totalTypes) * 100),
+            color: TYPE_COLORS[idx % TYPE_COLORS.length],
+          }))
+      : [{ name: 'Sem imóveis', value: 100, color: '#4a5568' }];
 
-  // Últimos Leads table matching Image 4
-  const recentLeads = [
-    {
-      nome: 'Ana Paula',
-      origem: 'Site',
-      interesse: 'Apartamento',
-      status: 'Novo',
-      statusColor: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
-      data: '12/11',
-    },
-    {
-      nome: 'Bruno Lima',
-      origem: 'Redes Sociais',
-      interesse: 'Casa',
-      status: 'Em contato',
-      statusColor: 'bg-blue-500/15 text-blue-400 border-blue-500/30',
-      data: '12/11',
-    },
-    {
-      nome: 'Juliana Alves',
-      origem: 'Indicação',
-      interesse: 'Apartamento',
-      status: 'Qualificado',
-      statusColor: 'bg-amber-500/15 text-amber-400 border-amber-500/30',
-      data: '11/11',
-    },
-    {
-      nome: 'Felipe Santos',
-      origem: 'Google Meu Negócio',
-      interesse: 'Comercial',
-      status: 'Proposta',
-      statusColor: 'bg-purple-500/15 text-purple-400 border-purple-500/30',
-      data: '10/11',
-    },
-    {
-      nome: 'Camila Rocha',
-      origem: 'Site',
-      interesse: 'Terreno',
-      status: 'Negociação',
-      statusColor: 'bg-orange-500/15 text-[#ff6a00] border-orange-500/30',
-      data: '10/11',
-    },
-  ];
+  const getStatusBadgeColor = (status?: string) => {
+    const s = (status || '').toLowerCase();
+    if (s.includes('nov') || s === 'new') return 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30';
+    if (s.includes('contato') || s.includes('contact')) return 'bg-blue-500/15 text-blue-400 border-blue-500/30';
+    if (s.includes('qualif')) return 'bg-amber-500/15 text-amber-400 border-amber-500/30';
+    if (s.includes('propost')) return 'bg-purple-500/15 text-purple-400 border-purple-500/30';
+    return 'bg-orange-500/15 text-[#ff6a00] border-orange-500/30';
+  };
+
+  const recentLeads = leads.slice(0, 5).map((lead) => {
+    const dt = lead.created_at ? new Date(lead.created_at) : null;
+    return {
+      nome: lead.name || 'Lead sem nome',
+      origem: lead.source || 'Direto',
+      interesse: lead.interest || lead.notes?.slice(0, 32) || 'Imóvel Urbano',
+      status: lead.status || 'Novo',
+      statusColor: getStatusBadgeColor(lead.status),
+      data: dt
+        ? `${String(dt.getDate()).padStart(2, '0')}/${String(dt.getMonth() + 1).padStart(2, '0')}`
+        : '--/--',
+    };
+  });
 
   return (
     <div className="space-y-6 pb-12 text-white">

@@ -9,7 +9,10 @@ const SIGNATURE_PROVIDERS = {
   proprio: { name: 'Assinatura Própria', apiUrl: null },
   clicksign: { name: 'ClickSign', apiUrl: 'https://api.clicksign.com/api/v1' },
   zapsign: { name: 'ZapSign', apiUrl: 'https://api.zapsign.com.br/api/v1' },
-  docusign: { name: 'DocuSign', apiUrl: 'https://demo.docusign.net/restapi' },
+  docusign: {
+    name: 'DocuSign',
+    apiUrl: process.env.DOCUSIGN_API_URL || 'https://na4.docusign.net/restapi',
+  },
 };
 
 export class SignatureInvitationService {

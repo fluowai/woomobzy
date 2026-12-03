@@ -18,10 +18,12 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { supabase } from '../../services/supabase';
+import { useAuth } from '../../context/AuthContext';
 import { cobrancaService, Billing } from '../../services/cobrancaService';
 import { paymentService } from '../../services/paymentService';
 
 const Cobranca: React.FC = () => {
+  const { profile } = useAuth();
   const [activeTab, setActiveTab] = useState<
     'all' | 'rent' | 'sale' | 'lot' | 'late'
   >('all');
@@ -50,13 +52,15 @@ const Cobranca: React.FC = () => {
   }, []);
 
   const loadContracts = useCallback(async () => {
+    if (!profile?.organization_id) return;
     const { data } = await supabase
       .from('contracts')
       .select('id, tenant_name, property:property_id(title), value')
+      .eq('organization_id', profile.organization_id)
       .eq('status', 'Active')
       .order('tenant_name');
     setContracts(data || []);
-  }, []);
+  }, [profile?.organization_id]);
 
   const loadDashboard = useCallback(async () => {
     const data = await cobrancaService.getDashboard();

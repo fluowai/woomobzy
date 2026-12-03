@@ -17,6 +17,7 @@ services:
       VITE_WHATSAPP_WS_URL: /api/whatsapp/ws
       VITE_PUBLIC_APP_URL: http://localhost:3006
       VITE_PANEL_URL: http://localhost:3006
+      VITE_TYPEBOT_BUILDER_URL: ${TYPEBOT_BUILDER_PUBLIC_URL:-http://localhost:3007}
       VITE_SUPABASE_URL: ${VITE_SUPABASE_URL}
       VITE_SUPABASE_ANON_KEY: ${VITE_SUPABASE_ANON_KEY}
     ports:
@@ -56,6 +57,10 @@ services:
       WHATSAPP_WS_JWT_SECRET: ${WHATSAPP_WS_JWT_SECRET:-local-whatsapp-ws-secret-change-me}
       DOCUMENT_WEBHOOK_SECRET: ${DOCUMENT_WEBHOOK_SECRET:-local-document-webhook-secret-change-me}
       SIGNATURE_WEBHOOK_SECRET: ${SIGNATURE_WEBHOOK_SECRET:-local-signature-webhook-secret-change-me}
+      TYPEBOT_BUILDER_URL: http://typebot-builder:3000
+      TYPEBOT_VIEWER_URL: http://typebot-viewer:3000
+      TYPEBOT_API_KEY: ${TYPEBOT_API_KEY:-local-typebot-api-key}
+      TYPEBOT_WEBHOOK_SECRET: ${TYPEBOT_WEBHOOK_SECRET:-local-typebot-webhook-secret-change-me}
       AGRO_INTEL_URL: http://agro-intelligence:8000
       NODE_URL: http://api:3002
       ALLOWED_ORIGINS: http://localhost:3006,http://127.0.0.1:3006
@@ -242,12 +247,67 @@ services:
     networks:
       - imobzy
 
+  typebot-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: typebot
+      POSTGRES_USER: typebot
+      POSTGRES_PASSWORD: ${TYPEBOT_DB_PASSWORD:-local-typebot-db-password}
+    volumes:
+      - typebot_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U typebot -d typebot']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - imobzy
+
+  typebot-builder:
+    image: ${TYPEBOT_BUILDER_IMAGE:-ghcr.io/fluowai/woofunnel-builder:latest}
+    environment:
+      NODE_ENV: production
+      HOSTNAME: 0.0.0.0
+      NEXTAUTH_URL: ${TYPEBOT_BUILDER_PUBLIC_URL:-http://127.0.0.1:3007}
+      NEXT_PUBLIC_VIEWER_URL: ${TYPEBOT_VIEWER_PUBLIC_URL:-http://127.0.0.1:3008}
+      ADMIN_EMAIL: ${TYPEBOT_ADMIN_EMAIL:-admin@imobzy.local}
+      DEFAULT_WORKSPACE_NAME: ${TYPEBOT_WORKSPACE_NAME:-Imobzy}
+      DATABASE_URL: postgresql://typebot:${TYPEBOT_DB_PASSWORD:-local-typebot-db-password}@typebot-db:5432/typebot
+      ENCRYPTION_SECRET: ${TYPEBOT_ENCRYPTION_SECRET:-imobzy_typebot_secret_32_chars!!}
+      DISABLE_TELEMETRY: 'true'
+    depends_on:
+      typebot-db:
+        condition: service_healthy
+    ports:
+      - '3007:3000'
+    networks:
+      - imobzy
+
+  typebot-viewer:
+    image: ${TYPEBOT_VIEWER_IMAGE:-ghcr.io/fluowai/woofunnel-viewer:latest}
+    environment:
+      NODE_ENV: production
+      HOSTNAME: 0.0.0.0
+      NEXTAUTH_URL: ${TYPEBOT_VIEWER_PUBLIC_URL:-http://127.0.0.1:3008}
+      NEXT_PUBLIC_VIEWER_URL: ${TYPEBOT_VIEWER_PUBLIC_URL:-http://127.0.0.1:3008}
+      DATABASE_URL: postgresql://typebot:${TYPEBOT_DB_PASSWORD:-local-typebot-db-password}@typebot-db:5432/typebot
+      ENCRYPTION_SECRET: ${TYPEBOT_ENCRYPTION_SECRET:-imobzy_typebot_secret_32_chars!!}
+      DISABLE_TELEMETRY: 'true'
+    depends_on:
+      typebot-db:
+        condition: service_healthy
+    ports:
+      - '3008:3000'
+    networks:
+      - imobzy
+
 volumes:
   whatsapp_sessions:
 
   instagram_devices:
   instagram_sessions:
   redis_data:
+  typebot_db_data:
 
 networks:
   imobzy:

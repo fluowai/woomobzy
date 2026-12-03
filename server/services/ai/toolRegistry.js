@@ -7,6 +7,7 @@
 
 import { getSupabaseServer } from '../../lib/supabase-server.js';
 import { logger } from '../../utils/logger.js';
+import crypto from 'node:crypto';
 
 // ============================================================
 // TOOL REGISTRY CLASS
@@ -96,7 +97,26 @@ export class ToolRegistry {
       throw new Error('Failed to load agent version tools');
     }
 
-    const toolNames = versionData.tools || [];
+    const configuredToolNames = versionData.tools || [];
+    const { data: linkedTools, error: linkedToolsError } = await supabase
+      .from('ai_agent_tools')
+      .select('tool_id, ai_tools!inner(name)')
+      .eq('agent_version_id', agentVersionId);
+
+    if (linkedToolsError) {
+      logger.error('[ToolRegistry] Failed to fetch linked agent tools', {
+        error: linkedToolsError.message,
+        agentVersionId
+      });
+      throw new Error('Failed to load agent tool permissions');
+    }
+
+    // New versions must use the explicit relation. Legacy versions without
+    // relation rows remain compatible through their immutable tools snapshot.
+    const linkedToolNames = (linkedTools || [])
+      .map((item) => item.ai_tools?.name)
+      .filter(Boolean);
+    const toolNames = linkedToolNames.length > 0 ? linkedToolNames : configuredToolNames;
     if (!toolNames.length) return [];
 
     // 2. Fetch the tool definitions from ai_tools
@@ -205,6 +225,7 @@ export class PolicyEngine {
     this.rateLimits = new Map(); // tool -> { count, windowStart }
     this.RATE_LIMIT_WINDOW = 60000; // 1 minute
     this.DEFAULT_RATE_LIMIT = 30; // per minute per agent
+    this.idempotencyCache = new Map();
   }
 
   /**
@@ -212,9 +233,26 @@ export class PolicyEngine {
    */
   async executeToolCall(agentVersionId, toolName, input, context = {}) {
     const startTime = Date.now();
-    const { organizationId, conversationId, leadId, agentId } = context;
+    const { organizationId, conversationId, leadId, agentId, idempotencyKey } = context;
+    const idempotencyScope = idempotencyKey
+      ? `${organizationId || 'unknown'}:${agentVersionId}:${toolName}:${idempotencyKey}`
+      : null;
     
     try {
+      if (idempotencyScope && this.idempotencyCache.has(idempotencyScope)) {
+        return this.idempotencyCache.get(idempotencyScope);
+      }
+
+      const persistedIdempotency = await this.getPersistedIdempotency(
+        organizationId,
+        toolName,
+        idempotencyKey
+      );
+      if (persistedIdempotency) {
+        this.idempotencyCache.set(idempotencyScope, persistedIdempotency);
+        return persistedIdempotency;
+      }
+
       // 1. Get agent's authorized tools
       const agentTools = await this.toolRegistry.getAgentTools(agentVersionId);
       const tool = agentTools.find(t => t.name === toolName);
@@ -268,11 +306,26 @@ export class PolicyEngine {
       // 6. Record successful execution for rate limiting
       this.recordExecution(agentVersionId, toolName);
       
-      return this.auditAndReturn({
+      const response = await this.auditAndReturn({
         success: true,
         data: result,
         executionTimeMs: Date.now() - startTime
       }, { agentVersionId, agentId, toolName, input, organizationId, conversationId, leadId });
+
+      if (idempotencyScope) {
+        this.idempotencyCache.set(idempotencyScope, response);
+        await this.persistIdempotency({
+          organizationId,
+          agentVersionId,
+          toolName,
+          idempotencyKey,
+          input,
+          response
+        });
+        setTimeout(() => this.idempotencyCache.delete(idempotencyScope), 15 * 60 * 1000).unref?.();
+      }
+
+      return response;
 
     } catch (error) {
       logger.error('[PolicyEngine] Tool execution error', { 
@@ -488,7 +541,7 @@ export class PolicyEngine {
     const record = this.rateLimits.get(key);
     
     if (!record || now - record.windowStart > this.RATE_LIMIT_WINDOW) {
-      this.rateLimits.set(key, { count: 1, windowStart: now });
+      this.rateLimits.set(key, { count: 0, windowStart: now });
       return { allowed: true };
     }
     
@@ -500,7 +553,6 @@ export class PolicyEngine {
       };
     }
     
-    record.count++;
     return { allowed: true };
   }
 
@@ -512,12 +564,72 @@ export class PolicyEngine {
     }
   }
 
+  async getPersistedIdempotency(organizationId, toolName, idempotencyKey) {
+    if (!organizationId || !idempotencyKey) return null;
+    const { data, error } = await getSupabaseServer()
+      .from('ai_tool_idempotency')
+      .select('response')
+      .eq('organization_id', organizationId)
+      .eq('tool_name', toolName)
+      .eq('idempotency_key', idempotencyKey)
+      .gt('expires_at', new Date().toISOString())
+      .maybeSingle();
+
+    if (error) {
+      logger.warn('[PolicyEngine] Idempotency lookup unavailable', { error: error.message });
+      return null;
+    }
+    return data?.response || null;
+  }
+
+  async persistIdempotency({ organizationId, agentVersionId, toolName, idempotencyKey, input, response }) {
+    if (!organizationId || !idempotencyKey) return;
+    const requestHash = crypto
+      .createHash('sha256')
+      .update(JSON.stringify(input || {}))
+      .digest('hex');
+
+    const { error } = await getSupabaseServer()
+      .from('ai_tool_idempotency')
+      .upsert({
+        organization_id: organizationId,
+        agent_version_id: agentVersionId,
+        tool_name: toolName,
+        idempotency_key: idempotencyKey,
+        request_hash: requestHash,
+        response
+      }, { onConflict: 'organization_id,idempotency_key,tool_name' });
+
+    if (error) {
+      logger.warn('[PolicyEngine] Idempotency persistence unavailable', { error: error.message });
+    }
+  }
+
   /**
    * Audit logging for all tool executions
    */
   async auditAndReturn(result, context) {
     const supabase = getSupabaseServer();
-    
+
+    const redact = (value) => {
+      if (value === null || value === undefined) return value;
+      if (typeof value === 'string') {
+        return value
+          .replace(/([\w.+-]+)@[\w.-]+\.[A-Za-z]{2,}/g, '[email-redacted]')
+          .replace(/\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g, '[cpf-redacted]')
+          .replace(/\b(?:\+?55\s?)?(?:\(?\d{2}\)?\s?)?9?\d{4}[-\s]?\d{4}\b/g, '[phone-redacted]')
+          .replace(/(api[_-]?key|token|secret|password|senha)\s*[:=]\s*[^,\s]+/gi, '$1=[secret-redacted]');
+      }
+      if (Array.isArray(value)) return value.map(redact);
+      if (typeof value === 'object') {
+        return Object.fromEntries(Object.entries(value).map(([key, item]) => {
+          const sensitive = /cpf|cnpj|phone|telefone|email|token|secret|password|senha|api.?key/i.test(key);
+          return [key, sensitive ? '[redacted]' : redact(item)];
+        }));
+      }
+      return value;
+    };
+
     // Log to execution logs (async, don't await)
     supabase.from('ai_execution_logs').insert({
       organization_id: context.organizationId,
@@ -527,7 +639,7 @@ export class PolicyEngine {
       channel: context.channel,
       instance_id: context.instanceId,
       conversation_id: context.conversationId,
-      metadata: { input: context.input, output: result, lead_id: context.leadId },
+      metadata: { input: redact(context.input), output: redact(result), lead_id: context.leadId ? '[redacted]' : null },
       status: result.success ? 'success' : 'failed',
       created_at: new Date().toISOString()
     }).then(({ error }) => {

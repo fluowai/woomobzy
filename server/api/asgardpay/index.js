@@ -194,9 +194,10 @@ router.post(
     try {
       const webhookSig = req.headers['x-asgardpay-signature'];
       const webhookEvent = req.body;
-      // Usar JSON.stringify do corpo parsed para verificação de assinatura
-      // Isso funciona se a AsgardPay calcular o HMAC sobre o corpo JSON
-      const rawBody = JSON.stringify(webhookEvent);
+      const rawBody =
+        typeof req.asgardRawBody === 'string' && req.asgardRawBody.length > 0
+          ? req.asgardRawBody
+          : JSON.stringify(webhookEvent);
 
       const supabase = getSupabaseServer();
 

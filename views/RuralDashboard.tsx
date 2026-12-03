@@ -40,6 +40,7 @@ const RuralDashboard: React.FC = () => {
   const navigate = useNavigate();
   const { profile } = useAuth();
   const [ruralProperties, setRuralProperties] = useState<any[]>([]);
+  const [leads, setLeads] = useState<any[]>([]);
   const [leadCount, setLeadCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [viewTab, setViewTab] = useState<'geral' | 'operacional'>('geral');
@@ -49,20 +50,27 @@ const RuralDashboard: React.FC = () => {
 
     const loadData = async () => {
       try {
-        const { data: propertyRows } = await supabase
-          .from('properties')
-          .select(
-            'id, property_type, niche, price, status, total_area_ha, features, created_at'
-          )
-          .eq('organization_id', profile.organization_id);
-
-        const { count: lCount } = await supabase
-          .from('leads')
-          .select('*', { count: 'exact', head: true })
-          .eq('organization_id', profile.organization_id);
+        const [{ data: propertyRows }, { data: leadRows, count: lCount }] =
+          await Promise.all([
+            supabase
+              .from('properties')
+              .select(
+                'id, property_type, niche, price, status, state, total_area_ha, features, created_at'
+              )
+              .eq('organization_id', profile.organization_id),
+            supabase
+              .from('leads')
+              .select('id, name, source, status, notes, interest, created_at', {
+                count: 'exact',
+              })
+              .eq('organization_id', profile.organization_id)
+              .order('created_at', { ascending: false })
+              .limit(200),
+          ]);
 
         setRuralProperties((propertyRows || []).filter(isRuralProperty));
-        setLeadCount(lCount || 0);
+        setLeads(leadRows || []);
+        setLeadCount(lCount || (leadRows || []).length);
       } catch (err) {
         logger.error('RuralDashboard loader error:', err);
       } finally {
@@ -73,103 +81,107 @@ const RuralDashboard: React.FC = () => {
     loadData();
   }, [profile?.organization_id]);
 
-  const propertyCount = ruralProperties.length || 2;
-  const pendingDueDiligence =
-    ruralProperties.filter((property) => {
-      const validation = property.features?.rural_due_diligence?.validation;
-      return !validation || Number(validation.riskScore || 0) < 80;
-    }).length || 2;
+  const propertyCount = ruralProperties.length;
+  const pendingDueDiligence = ruralProperties.filter((property) => {
+    const validation = property.features?.rural_due_diligence?.validation;
+    return !validation || Number(validation.riskScore || 0) < 80;
+  }).length;
 
   const displayName =
-    profile?.full_name ||
-    (profile as any)?.name ||
-    'Paulo Argolo';
+    profile?.full_name || (profile as any)?.name || 'Gestor Rural';
 
-  // Chart data matching Image 3 (Performance Comercial últimos 6 meses com pico em R$ 90 mi)
-  const performanceData = [
-    { month: 'Jun', valor: 25 },
-    { month: 'Jul', valor: 45 },
-    { month: 'Ago', valor: 55 },
-    { month: 'Set', valor: 52 },
-    { month: 'Out', valor: 70 },
-    { month: 'Nov', valor: 90 },
-  ];
+  // Real last-6-months VGV performance (R$ mi) from rural properties
+  const MONTH_LABELS = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+  const now = new Date();
+  const performanceData = Array.from({ length: 6 }, (_, idx) => {
+    const d = new Date(now.getFullYear(), now.getMonth() - (5 - idx), 1);
+    const totalVal = ruralProperties
+      .filter((p) => {
+        if (!p.created_at) return false;
+        const created = new Date(p.created_at);
+        return created.getFullYear() === d.getFullYear() && created.getMonth() === d.getMonth();
+      })
+      .reduce((sum, p) => sum + (Number(p.price) || 0), 0);
+    return {
+      month: MONTH_LABELS[d.getMonth()],
+      valor: Number((totalVal / 1_000_000).toFixed(2)),
+    };
+  });
 
-  // Regiões data matching Image 3 (68% SC, 22% Outros Estados, 10% Exterior)
-  const regionData = [
-    { name: 'Santa Catarina', value: 68, color: '#ff6a00' },
-    { name: 'Outros Estados', value: 22, color: '#4a5568' },
-    { name: 'Exterior', value: 10, color: '#2d3748' },
-  ];
+  // Real distribution by state/region
+  const REGION_COLORS = ['#ff6a00', '#4a5568', '#2d3748', '#10b981', '#3b82f6'];
+  const stateCounts = ruralProperties.reduce<Record<string, number>>((acc, p) => {
+    const st = (p.state || 'Não informado').trim();
+    acc[st] = (acc[st] || 0) + 1;
+    return acc;
+  }, {});
+  const totalStates = Object.values(stateCounts).reduce((a, b) => a + b, 0);
+  const regionData =
+    totalStates > 0
+      ? Object.entries(stateCounts)
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 5)
+          .map(([name, count], idx) => ({
+            name,
+            value: Math.round((count / totalStates) * 100),
+            color: REGION_COLORS[idx % REGION_COLORS.length],
+          }))
+      : [{ name: 'Sem imóveis cadastrados', value: 100, color: '#4a5568' }];
 
-  // 12 months leads evolution from Image 4
-  const leadsEvolutionData = [
-    { month: 'Jan', leads: 22 },
-    { month: 'Fev', leads: 28 },
-    { month: 'Mar', leads: 32 },
-    { month: 'Abr', leads: 35 },
-    { month: 'Mai', leads: 30 },
-    { month: 'Jun', leads: 38 },
-    { month: 'Jul', leads: 42 },
-    { month: 'Ago', leads: 39 },
-    { month: 'Set', leads: 45 },
-    { month: 'Out', leads: 48 },
-    { month: 'Nov', leads: 53 },
-    { month: 'Dez', leads: 55 },
-  ];
+  // Real 12-month leads evolution
+  const leadsEvolutionData = Array.from({ length: 12 }, (_, idx) => {
+    const d = new Date(now.getFullYear(), now.getMonth() - (11 - idx), 1);
+    const count = leads.filter((l) => {
+      if (!l.created_at) return false;
+      const created = new Date(l.created_at);
+      return created.getFullYear() === d.getFullYear() && created.getMonth() === d.getMonth();
+    }).length;
+    return { month: MONTH_LABELS[d.getMonth()], leads: count };
+  });
 
-  // Origem dos leads matching Image 4
-  const leadsOriginData = [
-    { name: 'Google Meu Negócio', value: 38, color: '#ff6a00' },
-    { name: 'Indicação', value: 22, color: '#ff9933' },
-    { name: 'Redes Sociais', value: 18, color: '#10b981' },
-    { name: 'Site', value: 12, color: '#3b82f6' },
-    { name: 'Outros', value: 10, color: '#6366f1' },
-  ];
+  // Real lead origin distribution
+  const ORIGIN_COLORS = ['#ff6a00', '#ff9933', '#10b981', '#3b82f6', '#6366f1'];
+  const originCounts = leads.reduce<Record<string, number>>((acc, l) => {
+    const src = (l.source || 'Direto').trim();
+    acc[src] = (acc[src] || 0) + 1;
+    return acc;
+  }, {});
+  const totalOrigins = Object.values(originCounts).reduce((a, b) => a + b, 0);
+  const leadsOriginData =
+    totalOrigins > 0
+      ? Object.entries(originCounts)
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 5)
+          .map(([name, count], idx) => ({
+            name,
+            value: Math.round((count / totalOrigins) * 100),
+            color: ORIGIN_COLORS[idx % ORIGIN_COLORS.length],
+          }))
+      : [{ name: 'Sem leads', value: 100, color: '#6366f1' }];
 
-  // Últimos Leads table data from Image 4
-  const recentLeadsTable = [
-    {
-      nome: 'João Ferreira',
-      origem: 'Google Meu Negócio',
-      interesse: 'Fazenda 300ha',
-      status: 'Novo',
-      statusColor: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
-      data: '12/11',
-    },
-    {
-      nome: 'Carlos Mendes',
-      origem: 'Site',
-      interesse: 'Sítio 50ha',
-      status: 'Em contato',
-      statusColor: 'bg-blue-500/15 text-blue-400 border-blue-500/30',
-      data: '12/11',
-    },
-    {
-      nome: 'Mariana Silva',
-      origem: 'Redes Sociais',
-      interesse: 'Fazenda 1.000ha',
-      status: 'Qualificado',
-      statusColor: 'bg-amber-500/15 text-amber-400 border-amber-500/30',
-      data: '11/11',
-    },
-    {
-      nome: 'Ricardo Lima',
-      origem: 'Site',
-      interesse: 'Fazenda Mista',
-      status: 'Proposta',
-      statusColor: 'bg-purple-500/15 text-purple-400 border-purple-500/30',
-      data: '10/11',
-    },
-    {
-      nome: 'Fernanda Costa',
-      origem: 'Indicação',
-      interesse: 'Sítio 80ha',
-      status: 'Negociação',
-      statusColor: 'bg-orange-500/15 text-[#ff6a00] border-orange-500/30',
-      data: '10/11',
-    },
-  ];
+  const getStatusBadgeColor = (status?: string) => {
+    const s = (status || '').toLowerCase();
+    if (s.includes('nov') || s === 'new') return 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30';
+    if (s.includes('contato') || s.includes('contact')) return 'bg-blue-500/15 text-blue-400 border-blue-500/30';
+    if (s.includes('qualif')) return 'bg-amber-500/15 text-amber-400 border-amber-500/30';
+    if (s.includes('propost')) return 'bg-purple-500/15 text-purple-400 border-purple-500/30';
+    return 'bg-orange-500/15 text-[#ff6a00] border-orange-500/30';
+  };
+
+  // Real recent leads
+  const recentLeadsTable = leads.slice(0, 5).map((lead) => {
+    const dt = lead.created_at ? new Date(lead.created_at) : null;
+    return {
+      nome: lead.name || 'Lead sem nome',
+      origem: lead.source || 'Direto',
+      interesse: lead.interest || lead.notes?.slice(0, 32) || 'Imóvel Rural',
+      status: lead.status || 'Novo',
+      statusColor: getStatusBadgeColor(lead.status),
+      data: dt
+        ? `${String(dt.getDate()).padStart(2, '0')}/${String(dt.getMonth() + 1).padStart(2, '0')}`
+        : '--/--',
+    };
+  });
 
   return (
     <div className="space-y-6 pb-12 text-white">

@@ -480,6 +480,14 @@ export const quizService = {
     >;
   },
 
+  async generateFromProperty(propertyId: string, defaults: Record<string, string | number> = {}) {
+    const response = await callApi('/api/quiz/campaigns/generate-from-property', {
+      method: 'POST',
+      body: JSON.stringify({ property_id: propertyId, ...defaults }),
+    });
+    return response.campaign as Omit<QuizCampaign, 'id' | 'created_at' | 'quiz_submissions'>;
+  },
+
   async updateCampaign(id: string, payload: Partial<QuizCampaign>) {
     const response = await callApi(`/api/quiz/campaigns/${id}`, {
       method: 'PATCH',

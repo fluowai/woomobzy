@@ -16,3 +16,14 @@ coverage
 .gocache
 ai_worker
 documentation
+docs
+tests
+playwright-report
+.omx
+.agent
+ai_worker
+instagram-service
+instagram-worker
+database
+migrations
+sql

@@ -737,6 +737,58 @@ router.get('/campaigns/:id/submissions', verifyAuth, requireTenant, async (req, 
   }
 });
 
+router.post('/campaigns/generate-from-property', verifyAuth, requireTenant, async (req, res) => {
+  try {
+    const propertyId = z.string().uuid().parse(req.body?.property_id);
+    const supabase = getSupabaseServer();
+    const { data: property, error } = await supabase
+      .from('properties')
+      .select('id,title,property_type,niche,purpose,status,city,state,address,neighborhood,description,description_draft,price,rental_value,market_value,features,images,aptitude,infrastructure,water_sources,total_area_ha,useful_area_ha,area_total_ha')
+      .eq('id', propertyId)
+      .eq('organization_id', req.orgId)
+      .maybeSingle();
+    if (error) throw error;
+    if (!property) return res.status(404).json({ error: 'Imóvel não encontrado nesta organização.' });
+
+    const safeProperty = {
+      id: property.id,
+      title: property.title,
+      type: property.property_type,
+      niche: property.niche,
+      purpose: property.purpose,
+      city: property.city,
+      state: property.state,
+      neighborhood: property.neighborhood,
+      description: property.description || property.description_draft,
+      price: property.price,
+      rental_value: property.rental_value,
+      market_value: property.market_value,
+      features: property.features,
+      aptitude: property.aptitude,
+      infrastructure: property.infrastructure,
+      water_sources: property.water_sources,
+      total_area_ha: property.total_area_ha || property.area_total_ha,
+      useful_area_ha: property.useful_area_ha,
+    };
+    const campaign = await generateQuizWithGroq({
+      orgId: req.orgId,
+      pdfText: `Dados oficiais do imóvel selecionado. Use somente os dados abaixo; quando um campo estiver vazio, escreva "não informado".\n${JSON.stringify(safeProperty, null, 2)}`,
+      defaults: {
+        title: req.body.title || `Quiz - ${property.title}`,
+        property_label: property.title,
+        niche: property.niche === 'rural' ? 'rural' : 'urbano',
+        lead_source: req.body.lead_source || 'Quiz Imobzy',
+        whatsapp_number: req.body.whatsapp_number || process.env.DEFAULT_QUIZ_WHATSAPP || DEFAULT_QUIZ_WHATSAPP,
+        qualification_threshold: req.body.qualification_threshold || 70,
+      },
+    });
+    res.json({ success: true, property_id: property.id, campaign });
+  } catch (error) {
+    const status = error instanceof z.ZodError ? 400 : 500;
+    res.status(status).json({ error: status === 400 ? 'Selecione um imóvel válido.' : error.message || 'Não foi possível gerar o quiz pelo imóvel.' });
+  }
+});
+
 router.post('/campaigns/generate-from-pdf', verifyAuth, requireTenant, handlePdfUpload, async (req, res) => {
   try {
     if (!req.file) {

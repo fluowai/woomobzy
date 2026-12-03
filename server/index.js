@@ -42,7 +42,7 @@ import aiRoutes from './api/ai/index.js';
 import storageRoutes from './api/storage/index.js';
 import demoRoutes from './api/demo/index.js';
 import fluowaiMigrationRoutes from './api/fluowai-migration/index.js';
-import whatsappRoutes, { setupWhatsAppProxy } from './api/whatsapp/index.js';
+import whatsappRoutes from './api/whatsapp/index.js';
 import emailRoutes from './api/email/index.js';
 import siteRoutes from './api/sites/index.js';
 import oruloRoutes from './api/orulo/index.js';
@@ -52,9 +52,9 @@ import valuationRoutes from './api/valuation/index.js';
 import documentRoutes from './api/documents/index.js';
 import externalDataRoutes from './api/external-data/index.js';
 import quizRoutes from './api/quiz/index.js';
+import funnelRoutes from './api/funnels/index.js';
 import jarvisRoutes from './routes/jarvis.js';
 import accountRoutes from './routes/account.js';
-import whatsappProxyRoutes from './routes/whatsapp-proxy.js';
 import wootechAiRoutes from './routes/wootechAi.js';
 import wooControlAiRoutes from './routes/wooControlAi.js';
 import cvcrmBiaRoutes from './routes/cvcrmBia.js';
@@ -68,7 +68,7 @@ import campaignContactsRoutes from './api/campaigns/contacts.js';
 import campaignSerperRoutes from './api/campaigns/serper.js';
 import campaignBlacklistRoutes from './api/campaigns/blacklist.js';
 import asgardpayRoutes from './api/asgardpay/index.js';
-import whatsappCloudRoutes from './api/whatsapp-cloud/index.js';
+import wahaRoutes from './api/waha/index.js';
 import connectionBillingRoutes from './api/billing/connections.js';
 import socialRoutes from './api/social/index.js';
 import { startSocialWorker } from './workers/social.worker.js';
@@ -105,10 +105,10 @@ const REQUIRED_ENV_VARS = [
 
 // Variáveis críticas para produção
 const CRITICAL_PROD_VARS = [
-  'WHATSAPP_SERVICE_TOKEN',
-  'WHATSAPP_INTERNAL_TOKEN',
-  'WHATSAPP_WS_JWT_SECRET',
-  'WHATSMEOW_URL',
+  'ENCRYPTION_KEY',
+  'WAHA_DEFAULT_URL',
+  'WAHA_API_KEY',
+  'WAHA_WEBHOOK_SECRET',
   'MEDIA_STORAGE_PROVIDER',
   'MINIO_ENDPOINT',
   'MINIO_PUBLIC_URL',
@@ -432,7 +432,12 @@ app.use('/api/woo-control/ai', wooControlAiRoutes);
 
 // --- Wootech Hub Mounts ---
 app.use('/api/wootech-voice', wootechVoiceRoutes);
-app.use('/api/wootech-services/analytics', wootechAnalyticsRoutes);
+app.use(
+  '/api/wootech-services/analytics',
+  verifyAuth,
+  requireTenant,
+  wootechAnalyticsRoutes
+);
 
 app.use('/api/sites', siteRoutes);
 app.use('/api/orulo', oruloRoutes);
@@ -442,17 +447,14 @@ app.use('/api/valuation', valuationRoutes);
 app.use('/api/documents', documentRoutes);
 app.use('/api/external-data', externalDataRoutes);
 app.use('/api/quiz', quizRoutes);
+app.use('/api/funnels', funnelRoutes);
 app.use('/health', healthRoutes);
 app.use('/api/health', healthRoutes);
 
-// Teste: rota simples
-app.get('/test-health', (req, res) => {
-  res.json({ test: 'ok' });
-});
 app.use('/api/jarvis', jarvisRoutes);
 app.use('/api/account', accountRoutes);
-app.use('/api/whatsapp-proxy', whatsappProxyRoutes);
-app.use('/api/whatsapp-cloud', whatsappCloudRoutes);
+app.use('/api/waha', wahaRoutes);
+app.use('/api/whatsapp', whatsappRoutes);
 app.use('/api/mega/connections', connectionBillingRoutes);
 app.use('/api/social', verifyAuth, requireTenant, socialRoutes);
 app.use('/api/cvcrm-bia', cvcrmBiaRoutes);
@@ -649,10 +651,6 @@ app.post(
   }
 );
 
-// Configura o Proxy de WhatsApp com Seguranca SaaS (API + WebSockets).
-// O server real e passado para registrar o upgrade do WebSocket.
-setupWhatsAppProxy(app, server, verifyAuth, requireTenant);
-
 // Inicia o agendador de redes sociais (roda a cada 5m)
 if (isProduction) {
   startSocialWorker();
@@ -726,5 +724,21 @@ app.all(/(.*)/, (req, res) => {
 server.timeout = 0;
 server.keepAliveTimeout = 65000;
 server.headersTimeout = 66000;
+
+// Graceful Shutdown (SIGTERM / SIGINT)
+const gracefulShutdown = (signal) => {
+  console.log(`\n[Server] Recebido ${signal}. Encerrando conexões com segurança...`);
+  server.close(() => {
+    console.log('[Server] Servidor HTTP encerrado.');
+    process.exit(0);
+  });
+  setTimeout(() => {
+    console.error('[Server] Timeout no graceful shutdown. Forçando encerramento.');
+    process.exit(1);
+  }, 10000).unref();
+};
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 
 export default app;

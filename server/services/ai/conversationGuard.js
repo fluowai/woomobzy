@@ -312,7 +312,9 @@ export class ConversationGuard {
       { pattern: /cpf|cnpj|documento|identidade/gi, field: 'CPF/CNPJ' },
       { pattern: /senha|password|credencial/gi, field: 'Senha/Credencial' },
       { pattern: /banco|agência|conta|pix|cartão/gi, field: 'Dados bancários' },
-      { pattern: /endereço completo|rua|número|cep/gi, field: 'Endereço completo' }
+      // Public property location is operational data, not sensitive identity data.
+      // Only block requests for a person's private address or exact residence.
+      { pattern: /(?:seu|sua|do cliente|do proprietário)\s+(?:endereço|rua|número|cep)|endereço residencial/gi, field: 'Endereço residencial' }
     ];
 
     for (const { pattern, field } of sensitivePatterns) {
@@ -448,7 +450,7 @@ export class ConversationGuard {
     if (priceMatches) {
       const hasPropertyToolResult = (context.toolCalls || []).some(t => t.name === 'properties.search');
       const hasPropertyInContext = (conversationState.context?.toolResults || [])
-        .some(r => r.tool === 'properties.search' && r.result?.results?.length > 0);
+        .some(r => r.tool === 'properties.search' && (r.result?.results?.length > 0 || r.result?.data?.results?.length > 0));
       
       if (!hasPropertyToolResult && !hasPropertyInContext) {
         inventedFields.push('price');
@@ -460,7 +462,7 @@ export class ConversationGuard {
     if (/disponível|disponibilidade|tem vaga|tem unidade|em estoque/i.test(responseLower)) {
       const hasAvailabilityTool = (context.toolCalls || []).some(t => t.name === 'properties.availability');
       const hasSearchResult = (conversationState.context?.toolResults || [])
-        .some(r => r.tool === 'properties.search' && r.result?.results?.length > 0);
+        .some(r => r.tool === 'properties.search' && (r.result?.results?.length > 0 || r.result?.data?.results?.length > 0));
       
       if (!hasAvailabilityTool && !hasSearchResult) {
         inventedFields.push('availability');
@@ -545,7 +547,7 @@ export class ConversationGuard {
    * Evaluate handoff triggers
    */
   evaluateHandoffTriggers(agentResponse, conversationState, agentVersion) {
-    const handoffs = agentVersion.handoffs || [];
+    const handoffs = agentVersion.handoffs || agentVersion.handoff_config?.handoffs || [];
     const responseLower = agentResponse.toLowerCase();
     
     for (const handoff of handoffs) {

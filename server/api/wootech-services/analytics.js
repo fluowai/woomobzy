@@ -11,7 +11,7 @@ const router = express.Router();
  */
 
 router.get('/dashboard', requireTenant, async (req, res) => {
-  const { tenant_id } = req;
+  const tenant_id = req.orgId;
   const supabase = getSupabaseServer();
 
   try {

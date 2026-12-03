@@ -1,6 +1,7 @@
 import { pipecatRuntime } from './pipecatRuntime.js';
 import { getSupabaseServer } from '../../lib/supabase-server.js';
 import { eventBus, EVENTS } from '../../lib/eventBus.js';
+import { logger } from '../../utils/logger.js';
 
 /**
  * Telephony Provider Adapter (Wootech AI Voz)
@@ -14,7 +15,7 @@ class TelephonyProvider {
   async handleIncomingCallWebhook(req, res) {
     // 1. Extract call data
     const { From, To, CallSid } = req.body;
-    console.log(`[Telephony] Incoming call from ${From} to ${To} (CallSid: ${CallSid})`);
+      logger.info('[Telephony] Incoming call', { to: To, callSid: CallSid });
 
     // 2. Resolve Tenant and Agent by destination number
     const supabase = getSupabaseServer();
@@ -27,7 +28,7 @@ class TelephonyProvider {
       .single();
 
     if (error || !agent) {
-      console.error(`[Telephony] No active agent found for number ${To}`);
+      logger.warn('[Telephony] No active agent found', { to: To });
       return res.status(404).send('No agent found');
     }
 
@@ -69,7 +70,7 @@ class TelephonyProvider {
    * Triggers an outbound call (e.g., from an Automation Engine action).
    */
   async triggerOutboundCall(tenantId, leadId, phoneNumber, agentId) {
-    console.log(`[Telephony] Triggering outbound call to ${phoneNumber} via Agent ${agentId}`);
+      logger.info('[Telephony] Triggering outbound call', { agentId });
     
     // Check feature flag first
     const supabase = getSupabaseServer();

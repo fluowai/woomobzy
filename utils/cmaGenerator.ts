@@ -51,7 +51,10 @@ export const generateCmaPdf = async (lead: CaptacaoLead): Promise<void> => {
   writeLine(page, 'Campos sem informação são exibidos como vazios ou “A avaliar”.', 226, font);
 
   const bytes = await pdf.save();
-  const blob = new Blob([bytes], { type: 'application/pdf' });
+  // Copy into a standalone ArrayBuffer so BlobPart remains compatible with
+  // TypeScript's stricter ArrayBufferLike definitions.
+  const blobBytes = new Uint8Array(bytes);
+  const blob = new Blob([blobBytes.buffer as ArrayBuffer], { type: 'application/pdf' });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   const safeTitle = lead.title.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').toLowerCase();

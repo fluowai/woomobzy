@@ -453,6 +453,47 @@ router.post(
   }
 );
 
+// Publicação imutável: cada tentativa preserva um snapshot e só a revisão
+// explicitamente publicada passa a ser a versão ativa.
+router.get('/publications', verifyAuth, requireTenant, async (req, res) => {
+  try {
+    const { data: site } = await supabase.from('sites').select('id').eq('organization_id', req.orgId).maybeSingle();
+    if (!site) return res.json({ success: true, publications: [] });
+    const { data, error } = await supabase.from('site_publications').select('*').eq('site_id', site.id).order('published_at', { ascending: false });
+    if (error) throw error;
+    res.json({ success: true, publications: data || [] });
+  } catch (error) { res.status(500).json({ error: error.message }); }
+});
+
+router.post('/publish', verifyAuth, requireTenant, async (req, res) => {
+  try {
+    const { data: site } = await supabase.from('sites').select('*').eq('organization_id', req.orgId).single();
+    if (!site) return res.status(404).json({ error: 'Site não encontrado' });
+    const { data: pages } = await supabase.from('site_pages').select('*').eq('site_id', site.id).order('sort_order', { ascending: true });
+    const invalid = (pages || []).find((page) => !page.slug || !page.title);
+    if (invalid) return res.status(422).json({ error: `Página inválida: ${invalid.id}`, code: 'INVALID_PAGE' });
+    const { data: latest } = await supabase.from('site_revisions').select('revision_number').eq('site_id', site.id).order('revision_number', { ascending: false }).limit(1).maybeSingle();
+    const revisionNumber = (latest?.revision_number || 0) + 1;
+    const snapshot = { site, pages: pages || [], generatedAt: new Date().toISOString() };
+    const { data: revision, error: revisionError } = await supabase.from('site_revisions').insert({ site_id: site.id, revision_number: revisionNumber, created_by: req.userId || req.authUserId, snapshot, status: 'published' }).select().single();
+    if (revisionError) throw revisionError;
+    const { data: publication, error: publicationError } = await supabase.from('site_publications').insert({ site_id: site.id, revision_id: revision.id, version: revisionNumber, published_by: req.userId || req.authUserId }).select().single();
+    if (publicationError) throw publicationError;
+    await supabase.from('sites').update({ active_publication_id: publication.id, updated_at: new Date().toISOString() }).eq('id', site.id);
+    res.json({ success: true, revision, publication });
+  } catch (error) { res.status(500).json({ error: error.message, code: 'PUBLICATION_FAILED' }); }
+});
+
+router.get('/revisions', verifyAuth, requireTenant, async (req, res) => {
+  try {
+    const { data: site } = await supabase.from('sites').select('id').eq('organization_id', req.orgId).maybeSingle();
+    if (!site) return res.json({ success: true, revisions: [] });
+    const { data, error } = await supabase.from('site_revisions').select('id,site_id,revision_number,status,error_message,created_at,created_by').eq('site_id', site.id).order('revision_number', { ascending: false });
+    if (error) throw error;
+    res.json({ success: true, revisions: data || [] });
+  } catch (error) { res.status(500).json({ error: error.message }); }
+});
+
 // ==========================================
 // POST /api/sites/pages/:id/duplicate — Duplicar página
 // ==========================================

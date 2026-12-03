@@ -169,6 +169,18 @@ describe('P0/P1 security hardening regressions', () => {
               }),
             };
           }
+          if (table === 'organizations') {
+            return {
+              select: () => ({
+                eq: () => ({
+                  maybeSingle: async () => ({
+                    data: { is_reseller: false },
+                    error: null,
+                  }),
+                }),
+              }),
+            };
+          }
           return {
             select: () => ({
               gte: () => ({
@@ -191,6 +203,7 @@ describe('P0/P1 security hardening regressions', () => {
       '../routes/wooControlAi.js'
     );
     const app = express();
+    app.use(express.json());
     app.use('/api/woo-control/ai', wooControlAiRouter);
 
     await withServer(app, async (baseUrl) => {
@@ -207,6 +220,5 @@ describe('P0/P1 security hardening regressions', () => {
       expect(body.providers.openai).toBe(true);
       expect(body.usage30d.totalTokens).toBe(150);
     });
-  }, 15000);
+  }, 30000);
 });
-

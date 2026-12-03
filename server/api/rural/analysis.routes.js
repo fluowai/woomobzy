@@ -4,7 +4,17 @@ import { requireTenant } from '../../middleware/tenant.js';
 import multer from 'multer';
 import { AnalysisController } from './analysis/controller.js';
 
-const upload = multer({ storage: multer.memoryStorage() });
+const ALLOWED_GEO_EXTENSIONS = /\.(kmz|kml|zip|geojson|json)$/i;
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 25 * 1024 * 1024 }, // 25MB max
+  fileFilter: (_req, file, cb) => {
+    if (ALLOWED_GEO_EXTENSIONS.test(file.originalname || '')) {
+      return cb(null, true);
+    }
+    return cb(new Error('Formato de arquivo não permitido. Envie KMZ, KML, ZIP ou GeoJSON.'));
+  },
+});
 const router = Router();
 
 router.post(

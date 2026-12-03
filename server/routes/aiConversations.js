@@ -9,7 +9,7 @@ const router = Router();
 router.post('/:conversationId/message', async (req, res) => {
   const { conversationId } = req.params;
   const { message, agentId } = req.body;
-  const organizationId = req.tenant?.id; // Assuming requireTenant middleware
+  const organizationId = req.orgId || req.tenant?.id; // Resolved by requireTenant middleware
   
   if (!organizationId) {
     return res.status(401).json({ error: 'Organization context required' });

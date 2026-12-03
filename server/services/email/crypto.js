@@ -4,12 +4,12 @@ const KEY_BYTES = 32;
 const IV_BYTES = 12;
 
 function getEncryptionKey() {
-  const configured = process.env.EMAIL_ENCRYPTION_KEY;
-  const fallback = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.JWT_SECRET;
+  const configured = process.env.EMAIL_ENCRYPTION_KEY || process.env.ENCRYPTION_KEY;
+  const fallback = process.env.NODE_ENV !== 'production' ? process.env.JWT_SECRET : null;
   const material = configured || fallback;
 
   if (!material) {
-    throw new Error('EMAIL_ENCRYPTION_KEY ausente. Defina uma chave forte para criptografar contas de email.');
+    throw new Error('EMAIL_ENCRYPTION_KEY (ou ENCRYPTION_KEY) ausente. Defina uma chave forte para criptografar contas de email.');
   }
 
   if (/^[a-f0-9]{64}$/i.test(material)) {

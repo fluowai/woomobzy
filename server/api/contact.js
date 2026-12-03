@@ -2,6 +2,8 @@ import { createClient } from '@supabase/supabase-js';
 import { sendContactFormEmail } from '../../services/emailService.js';
 import axios from 'axios';
 
+const recentSubmissions = new Map();
+
 const supabaseUrl = process.env.VITE_SUPABASE_URL;
 const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const supabase = createClient(supabaseUrl, supabaseKey);
@@ -28,7 +30,16 @@ export default async function handler(req, res) {
     fbp,
     fbc,
     session_data,
+    website,
+    idempotency_key,
   } = req.body;
+
+  if (website) return res.status(400).json({ error: 'Não foi possível validar o formulário' });
+  const sourceKey = `${req.ip}:${email}:${idempotency_key || ''}`;
+  const previous = recentSubmissions.get(sourceKey);
+  if (previous && Date.now() - previous < 60_000) {
+    return res.status(409).json({ error: 'Este formulário já foi enviado recentemente.', code: 'DUPLICATE_SUBMISSION' });
+  }
 
   // Validation
   if (!name || !email || !phone || !message) {
@@ -36,6 +47,12 @@ export default async function handler(req, res) {
   }
 
   try {
+    recentSubmissions.set(sourceKey, Date.now());
+    if (recentSubmissions.size > 5000) {
+      for (const [key, timestamp] of recentSubmissions) {
+        if (Date.now() - timestamp > 300_000) recentSubmissions.delete(key);
+      }
+    }
     console.log(`📧 Novo contato recebido de: ${name} (${email})`);
 
     // 1. Get site settings for contact email and WhatsApp template

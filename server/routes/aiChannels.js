@@ -7,8 +7,10 @@
 import express from 'express';
 import { getSupabaseServer } from '../lib/supabase-server.js';
 import { logger } from '../utils/logger.js';
+import { isWithinSchedule } from '../services/ai/runtimeContracts.js';
 
 const router = express.Router();
+
 
 const getOrgId = async (req) => {
   return req.orgId || req.headers['x-organization-id'] || req.query.organization_id;
@@ -294,6 +296,17 @@ router.post('/rules/evaluate', async (req, res) => {
       });
     }
 
+    let conversationState = null;
+    if (conversationId) {
+      const { data } = await supabase
+        .from('ai_conversation_states')
+        .select('status, human_owner_id')
+        .eq('organization_id', organizationId)
+        .eq('conversation_id', conversationId)
+        .maybeSingle();
+      conversationState = data;
+    }
+
     // Evaluate each rule in priority order
     for (const rule of rules) {
       // Check instance match
@@ -306,26 +319,21 @@ router.post('/rules/evaluate', async (req, res) => {
       let blocked = false;
       let blockReason = null;
 
-      if (blocking.humanActive && humanOwnerId) {
+      if (blocking.humanActive && (humanOwnerId || conversationState?.human_owner_id)) {
         blocked = true;
         blockReason = 'HUMAN_ACTIVE';
       }
-      if (blocking.conversationLocked) {
-        // Would check conversation state
+      if (blocking.conversationLocked && conversationState?.status && conversationState.status !== 'ACTIVE') {
         blocked = true;
-        blockReason = 'CONVERSATION_LOCKED';
+        blockReason = `CONVERSATION_${conversationState.status}`;
       }
       if (blocking.leadStatuses?.includes(leadStatus)) {
         blocked = true;
         blockReason = `LEAD_STATUS_${leadStatus}`;
       }
-      if (blocking.outsideHours) {
-        // Check schedule
-        const schedule = rule.schedule || {};
-        if (schedule.timezone) {
-          // Check if current time is within working hours
-          // Simplified check
-        }
+      if (blocking.outsideHours && !isWithinSchedule(rule.schedule || {})) {
+        blocked = true;
+        blockReason = 'OUTSIDE_HOURS';
       }
 
       if (blocked) {
@@ -337,8 +345,12 @@ router.post('/rules/evaluate', async (req, res) => {
       let canActivate = true;
 
       if (activation.newContactOnly) {
-        // Check if this is a new contact (no previous conversation)
-        // Would query conversation_memory
+        const { count } = await supabase
+          .from('conversation_memory')
+          .select('id', { count: 'exact', head: true })
+          .eq('organization_id', organizationId)
+          .eq('session_id', conversationId);
+        if ((count || 0) > 1) canActivate = false;
       }
       if (activation.leadStatuses?.length && !activation.leadStatuses?.includes(leadStatus)) {
         canActivate = false;
@@ -353,7 +365,7 @@ router.post('/rules/evaluate', async (req, res) => {
         // Check if lead came from these campaigns
       }
       if (activation.workingHoursOnly) {
-        // Check schedule
+        if (!isWithinSchedule(rule.schedule || {})) canActivate = false;
       }
 
       if (canActivate) {

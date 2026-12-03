@@ -1,5 +1,15 @@
 # Verificação
 
+## 2026-11-26 — Runtime autônomo e tarefas duráveis
+
+- `npm run verify:ai-runtime`: reexecutado após o hardening de comunicação; aprovado (`ok: true`), com 11 arquivos críticos e 8 testes nativos.
+- Testes nativos Node: **6/6 aprovados**, cobrindo contratos de versão, idempotência, datas futuras, horários/timezone, dias bloqueados e transições de tarefas.
+- Migrations `20261126_ai_tool_idempotency.sql` e `20261126_ai_task_runs.sql`: presentes e registradas em `scripts/run-migrations.mjs`.
+- Sintaxe dos módulos críticos: aprovada com `node --check`.
+- Gates completos `npm run lint`, `npm run type-check`, `npm run test` e `npm run build`: pendentes porque o `node_modules` local está incompleto e não possui os binários necessários; nenhuma aprovação falsa foi registrada.
+- Entrega de mensagens: o núcleo valida apenas `queued`; confirmação `delivered` depende dos adaptadores concretos de cada canal e permanece pendente de homologação.
+- Tentativa de reconstrução `npm ci` foi monitorada por mais de 90 segundos e terminou sem criar `node_modules/.bin`; o gate independente continua aprovando o núcleo, mas os gates oficiais permanecem não executáveis.
+
 ## 2026-11-13 — Validação E2E 100%, Usuários Multi-Nível, Agentes IA e Gates de Qualidade
 
 - **Suíte E2E Completa (`scratch/run-e2e-suite.mjs`):**

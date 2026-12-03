@@ -1,7 +1,6 @@
 import express from 'express';
 import { getSupabaseServer } from '../lib/supabase-server.js';
 import { isMinioConfigured } from '../lib/minio-storage.js';
-import { checkWhatsAppService } from '../api/whatsapp/index.js';
 
 const router = express.Router();
 
@@ -69,12 +68,20 @@ router.get('/deep', async (req, res) => {
       checks.services.storage.error = error.message;
     }
 
-    // Verificar WhatsApp
+    // Verificar WhatsApp (WAHA)
     try {
-      const whatsappTarget = process.env.WHATSMEOW_URL || 'http://127.0.0.1:3100';
-      const service = await checkWhatsAppService(whatsappTarget);
-      checks.services.whatsapp.healthy = service.ok;
-      checks.services.whatsapp.error = service.ok ? null : service.error || 'Servico offline';
+      const wahaTarget = process.env.WAHA_DEFAULT_URL || '';
+      if (!wahaTarget) {
+        checks.services.whatsapp.healthy = false;
+        checks.services.whatsapp.error = 'WAHA_DEFAULT_URL nao configurada';
+      } else {
+        const resp = await fetch(`${wahaTarget.replace(/\/$/, '')}/api/sessions`, {
+          headers: process.env.WAHA_API_KEY ? { 'X-Api-Key': process.env.WAHA_API_KEY } : {},
+          signal: AbortSignal.timeout(3000),
+        });
+        checks.services.whatsapp.healthy = resp.ok;
+        checks.services.whatsapp.error = resp.ok ? null : `WAHA HTTP ${resp.status}`;
+      }
     } catch (error) {
       checks.services.whatsapp.healthy = false;
       checks.services.whatsapp.error = error.message;

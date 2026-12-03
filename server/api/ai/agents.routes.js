@@ -15,6 +15,7 @@ import { verifyAuth } from '../../middleware/auth.js';
 import { requireTenant } from '../../middleware/tenant.js';
 import { getPolicyEngine } from '../../services/ai/toolRegistry.js';
 import { getConversationStateManager } from '../../services/ai/conversationStateManager.js';
+import { getAgentRuntime } from '../../services/ai/agentRuntime.js';
 import ConversationGuard from '../../services/ai/conversationGuard.js';
 import { getLLMOrchestrator } from '../../services/ai/llmProvider.js';
 import { runAgentVersionTestPipeline } from '../../services/ai/testOrchestrator.js';
@@ -881,6 +882,35 @@ router.post('/agents/conversations/:id/message', verifyAuth, requireTenant, asyn
       });
     }
 
+    // Unified runtime is the canonical execution path. Set AI_LEGACY_CONVERSATION_RUNTIME=true
+    // only during an operational rollback while validating a deployment.
+    if (process.env.AI_LEGACY_CONVERSATION_RUNTIME !== 'true') {
+      const runtime = getAgentRuntime();
+      const runtimeResult = await runtime.processMessage({
+        organizationId: req.orgId,
+        conversationId,
+        channel,
+        instanceId,
+        leadId: state.leadId || null,
+        agentId: currentAgentId,
+        messageContent: message,
+        skipUserMessage: true
+      });
+
+      const runtimeState = await stateManager.getStateForDisplay(req.orgId, conversationId, channel);
+      return res.status(runtimeResult.status === 'error' ? 500 : 200).json({
+        success: runtimeResult.status !== 'error',
+        response: runtimeResult.response,
+        state: runtimeState,
+        status: runtimeResult.status,
+        toolCalls: (runtimeResult.toolCalls || []).map((toolCall) => toolCall.name),
+        guardBlocks: runtimeResult.guardBlocks || [],
+        guardViolations: runtimeResult.guardViolations || [],
+        handoff: runtimeResult.handoff || null,
+        latencyMs: runtimeResult.latencyMs
+      });
+    }
+
     // Get agent scoped strictly to the authenticated tenant
     const { data: agent } = await supabase
       .from('ai_agents')
@@ -986,9 +1016,9 @@ router.post('/agents/conversations/:id/message', verifyAuth, requireTenant, asyn
 
       const llmResponse = await llm.chat(messages, 'conversation', {
         model: version.model,
-        temperature: version.modelConfig?.temperature || 0.4,
-        maxTokens: version.modelConfig?.maxTokens || 4096,
-        topP: version.modelConfig?.topP || 0.9,
+        temperature: version.model_config?.temperature || 0.4,
+        maxTokens: version.model_config?.maxTokens || 4096,
+        topP: version.model_config?.topP || 0.9,
         orgKeys,
         ...toolConfig,
         signal: controller.signal
@@ -1006,7 +1036,14 @@ router.post('/agents/conversations/:id/message', verifyAuth, requireTenant, asyn
               version.id,
               toolName,
               toolArgs,
-              { organizationId: req.orgId, conversationId, leadId: state.leadId, channel, agentId: currentAgentId }
+              {
+                organizationId: req.orgId,
+                conversationId,
+                leadId: state.leadId,
+                channel,
+                agentId: currentAgentId,
+                idempotencyKey: `${conversationId}:${toolCall.id || toolCall.function?.name || 'tool'}`
+              }
             );
 
             toolResults.push({ tool: toolName, input: toolArgs, result });
@@ -1034,8 +1071,8 @@ router.post('/agents/conversations/:id/message', verifyAuth, requireTenant, asyn
 
           const finalResponse = await llm.chat(toolMessages, 'conversation', {
             model: version.model,
-            temperature: version.modelConfig?.temperature,
-            maxTokens: version.modelConfig?.maxTokens,
+            temperature: version.model_config?.temperature,
+            maxTokens: version.model_config?.maxTokens,
             orgKeys,
           });
 

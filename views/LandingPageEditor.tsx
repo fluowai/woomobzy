@@ -153,7 +153,7 @@ const LandingPageEditor: React.FC = () => {
 
     try {
       setSaving(true);
-      await landingPageService.publish(page.id);
+      await landingPageService.publishImmutable(page.id);
       toast.success('Landing page publicada com sucesso!');
       await loadPage();
     } catch (error) {

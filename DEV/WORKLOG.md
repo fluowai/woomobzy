@@ -1,5 +1,14 @@
 # Worklog - Agente IA WooTech Imob
 
+## 2026-11-26 - Base incremental para sites e landing pages v2
+
+- Criada `migrations/20261126_sites_landing_pages_v2.sql`, sem remover registros existentes, adicionando tipo de projeto, fonte de conteúdo, editor, documento original, SEO, revisões imutáveis, publicações, domínios e mídia.
+- Estendidos `server/api/sites/index.js` e `services/sites.ts` com histórico de publicações e publicação por snapshot, preservando a versão anterior em caso de falha de validação.
+- Endurecido `server/api/contact.js` contra honeypot, reenvio imediato e duplicação por chave de idempotência, mantendo registro do lead no CRM antes das notificações.
+- Deploy: executar a migration antes de ativar os novos endpoints; manter a imagem atual como rollback e reverter apenas a referência `sites.active_publication_id` se necessário. A migração é aditiva e pode permanecer aplicada durante o rollback da aplicação.
+- Navegação consolidada no grupo Marketing: as entradas existentes agora aparecem como `Site` e `Landing Pages`; o `LandingPageManager`/`LandingPageEditor` original foi reaproveitado, sem criar uma nova aba ou rota concorrente.
+- A migração v2 foi registrada no executor oficial `scripts/run-migrations.mjs`; a publicação do editor de landing pages agora grava snapshot em `landing_page_revisions` antes de alterar o status público.
+
 ## 2026-11-18 - Implementação da Reorganização de Painéis Internos e Portais Externos
 
 - **Definição Central de Navegação (`src/lib/navigationConfig.ts`):**
@@ -572,4 +581,68 @@ Verificação executada nesta etapa está em `DEV/VERIFY.md`. Ainda há ações 
   - Topbar com breadcrumbs, busca global de leads/imóveis/clientes, sino com badge de notificações e perfil do usuário.
 - **Validação de Código**:
   - `npx tsc --noEmit` executado com código de saída 0 (zero erros de TypeScript).
-  - `npm run build` executado com sucesso (Vite production bundle gerado com sucesso).
+- `npm run build` executado com sucesso (Vite production bundle gerado com sucesso).
+# 2026-11-26 — Análise de agentes autônomos
+
+- Criado `DEV/ANALISE_AGENTES_AUTONOMOS.md` com inventário do ecossistema de IA, capacidades existentes, problemas confirmados e arquitetura proposta para atendimento autônomo de venda, locação, urbano e rural.
+- Confirmada a coexistência de dois runtimes (`AgentRuntime` e `AgentOrchestrator`), guardrail pré-geração desativado, divergência de status de imóveis e modelos de autorização de ferramentas.
+- Nenhuma alteração de código, banco, commit ou deploy foi executada.
+
+# 2026-11-26 — Estabilização inicial do runtime de agentes
+
+- Reativado o bloqueio do `ConversationGuard` no `AgentRuntime` para solicitações sensíveis e loops detectados.
+- Adicionada validação pós-geração no runtime, com resposta segura e encaminhamento humano quando há violação crítica.
+- Corrigido o papel persistido das respostas do agente (`assistant`), o status legado da busca de imóveis (`ativo`/`active`) e o uso de `logger` em ferramentas legadas.
+- Validação: `node --check` passou nos três arquivos alterados; `git diff --check` apontou somente uma linha em branco final já associada ao `WORKLOG.md`. O Vitest direcionado não concluiu neste ambiente e foi interrompido após ficar sem saída.
+
+# 2026-11-26 — Base Typebot para Funis e Quiz do Imobzy
+
+- Criado o plano de reformulação em `.omx/plans/reformulacao-typebot-imobzy.md` e snapshot de execução em `.omx/context/typebot-imobzy-20261126T000000Z.md`.
+- Adicionada migration `migrations/20261126_typebot_funis_quiz.sql` com entidades tenant-scoped para funis Typebot, eventos idempotentes de webhook e gerações de quiz por IA.
+- Adicionado cliente server-side Typebot em `server/services/typebot/client.js` e API inicial em `server/api/funnels/index.js` para listar, criar, publicar e receber webhooks assinados.
+- Adicionada geração de quiz contextualizada por imóvel em `server/api/quiz/index.js` e método correspondente em `services/quiz.ts`.
+- Criada primeira view `views/Funnels.tsx`, serviço `services/funnels.ts` e rotas `/rural/funis` e `/urban/funis`.
+- Documentadas as variáveis `TYPEBOT_BUILDER_URL`, `TYPEBOT_VIEWER_URL`, `TYPEBOT_API_KEY` e `TYPEBOT_WEBHOOK_SECRET` em `.env.example`.
+- Validação: `node --check` passou nos arquivos JavaScript novos/alterados. Lint e build ainda dependem da instalação das dependências do projeto; `npm ci` não concluiu no ambiente atual.
+- Adicionada infraestrutura Typebot ao `docker-compose.local.yml` e `docker-compose.yml`, com banco dedicado, Builder/Viewer white-label, secrets e URLs configuráveis.
+- Adicionado seletor de imóvel à criação de Quiz em `views/QuizCampaigns.tsx`, conectado ao endpoint de geração contextual por IA.
+- `docker compose -f docker-compose.local.yml config --quiet` passou; lint/type-check/build continuam pendentes porque `npm ci` não conclui neste ambiente.
+- Teste local da stack Typebot: PostgreSQL ficou saudável e o Viewer respondeu `HTTP 200` em `http://127.0.0.1:3008` após corrigir `ENCRYPTION_SECRET` para 32 caracteres e forçar `HOSTNAME=0.0.0.0`.
+- O Builder aplicou as 84 migrations Prisma sem erro, mas a rota HTTP do Builder permanece sem resposta no container; o Viewer continua operacional. O diagnóstico permanece aberto antes de declarar a integração 100% concluída.
+- Revalidação local concluída: Builder redireciona `/` para `/signin` com `307` e responde `/signin` com `200` e HTML; Viewer responde `/` com `200`; frontend responde em `http://127.0.0.1:3006`; containers Typebot permanecem `Up`, banco `healthy` e Compose válido. O primeiro timeout era aquecimento/compilação da rota do Builder.
+- Smoke test complementar: o endpoint interno do Builder foi validado com `Host` local, confirmando o redirecionamento de autenticação e a página de login; Viewer e frontend responderam com conteúdo HTML. A API de criação de bots ainda depende do contrato de autenticação do Builder e não foi exercitada sem uma sessão/admin local.
+
+# 2026-11-26 — Runtime unificado e idempotência
+
+- O endpoint principal `/api/ai/agents/conversations/:id/message` passou a usar o `AgentRuntime` por padrão, com fallback temporário controlado por `AI_LEGACY_CONVERSATION_RUNTIME=true`.
+- Adicionada migration `20261126_ai_tool_idempotency.sql` e suporte no `PolicyEngine` para evitar repetição de tools por retry/webhook.
+- Corrigida dupla contagem do rate limit no `PolicyEngine`.
+
+# 2026-11-26 — Tarefas duráveis e permissões explícitas
+
+- Criada `migrations/20261126_ai_task_runs.sql` e o serviço `server/services/ai/taskOrchestrator.js` para execução retomável, retry com backoff, espera de aprovação/entrada e encerramento auditável.
+- O `ToolRegistry` passou a respeitar vínculos `ai_agent_tools` antes do snapshot legado da versão.
+- Adicionada configuração `AI_LEGACY_CONVERSATION_RUNTIME=false` ao `.env.example`, deixando explícito que o runtime unificado é o padrão.
+- O avaliador de regras de canal passou a verificar estado da conversa, bloqueio por atendimento humano, horários com timezone e ativação apenas para novo contato.
+- As ferramentas de follow-up e agendamento passaram a validar datas futuras, exigir lead, persistir registros operacionais e rejeitar conflitos/duplicidade.
+- O `PolicyEngine` passou a redigir PII e segredos nos logs de execução; o guardrail de dados sensíveis foi ajustado para não bloquear localização pública de imóvel.
+- O runtime passou a carregar guardrails/handoffs da versão ativa e registrar resultados de tools no estado antes da validação pós-geração.
+- Auditoria de referências confirmou que `AgentOrchestrator` não possui chamadas externas ativas; arquivo marcado como legado para migração controlada.
+- Criado `scripts/verify-ai-runtime.mjs` e script `verify:ai-runtime`; execução aprovada com 9 arquivos, 6 testes e 2 migrations verificadas.
+- Criado `intentRouter.js` com classificação inicial de operação/segmento e testes; gate atualizado e aprovado com 10 arquivos, 8 testes e 2 migrations.
+- Roteador passou a persistir operação (`BUY`, `SELL`, `RENT`, `LEASE_RURAL`) e segmento (`URBAN_REAL_ESTATE`/`RURAL_REAL_ESTATE`) no estado da conversa; gate aprovado novamente.
+- Substituídos `console.*` por logger estruturado nos runtimes de LLM, Pipecat, telefonia e TTS; sintaxe e gate AI aprovados.
+- Ferramenta `send_message` passou a enfileirar evento de comunicação e diferenciar enfileiramento de entrega confirmada; `eventBus` também usa logger estruturado.
+- Handoffs detectados pelo `ConversationGuard` agora são executados pelo runtime, com busca do agente publicado de destino dentro do tenant.
+- Criado monitor de saúde operacional da IA (`healthMonitor.js`), endpoint de avaliação e cliente frontend para score, falhas, bloqueios, latência, tokens e custo.
+- Registradas as duas migrations novas no executor oficial `scripts/run-migrations.mjs`.
+- O `AITaskOrchestrator` recebeu ciclo `runNextTask` para claim, execução, conclusão e retry com backoff.
+- Adicionadas APIs de aprovação/rejeição de tarefas e métodos frontend; ações de ferramenta agora geram tarefas `WAITING_APPROVAL` ligadas à operação.
+- Transições de aprovação foram endurecidas com `expectedStatus=WAITING_APPROVAL` para evitar condições de corrida.
+- Ações de aprovação/rejeição também validam a operação da tarefa e o catálogo de status permitidos.
+- Suíte nativa reexecutada após o endurecimento: 5/5 testes aprovados.
+- Adicionada matriz de transições duráveis; suíte nativa atualizada e aprovada com 6/6 testes.
+- Criados `runtimeContracts.js` e `runtimeContracts.node.test.mjs`; `node --test` executou 3/3 testes com sucesso.
+- Horários de canal foram extraídos para contrato puro e testados com timezone/dias bloqueados; suíte nativa executou 5/5 testes com sucesso.
+- O runtime sincroniza `leadId`/agente no estado quando recebidos pelo canal e injeta somente o contexto adicional autorizado no prompt.
+- Verificação final: build Vite aprovado com 4.215 módulos transformados; type-check aprovado após compatibilizar o `BlobPart` do gerador CMA com `ArrayBuffer`; lint aprovado nos arquivos alterados; verificador AI aprovado com 11 arquivos críticos, 8 testes nativos e 2 migrations.

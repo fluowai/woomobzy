@@ -1,10 +1,19 @@
-import { vivarealService } from './vivarealService.js';
-import { zapService } from './zapService.js';
-
 const PORTAL_REGISTRY = {};
 
-registerPortal('vivareal', vivarealService);
-registerPortal('zap', zapService);
+const xmlFeedPortalAdapter = (portalName) => ({
+  async publish() {
+    return {
+      status: 'xml_feed',
+      message: `Portal "${portalName}" utiliza feed XML Canal Pro via /api/public/zap.`,
+    };
+  },
+  async unpublish() {
+    return { status: 'xml_feed' };
+  },
+});
+
+registerPortal('vivareal', xmlFeedPortalAdapter('vivareal'));
+registerPortal('zap', xmlFeedPortalAdapter('zap'));
 
 export function registerPortal(name, service) {
   PORTAL_REGISTRY[name] = service;

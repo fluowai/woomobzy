@@ -147,6 +147,8 @@ async function callGroq(apiKey, htmlContent) {
  */
 export const extractProperties = async (url, organizationId) => {
   try {
+    const { assertSafeExternalUrl } = await import('../lib/ssrf-guard.js');
+    await assertSafeExternalUrl(url);
     console.log(`🤖 Starting property extraction: ${url}`);
     const keys = await getApiKeys(organizationId);
 

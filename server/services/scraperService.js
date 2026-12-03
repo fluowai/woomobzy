@@ -1,5 +1,6 @@
 import axios from 'axios';
 import * as cheerio from 'cheerio';
+import { assertSafeExternalUrl } from '../lib/ssrf-guard.js';
 import {
   collectPropertyImageUrls,
   migratePropertyImages,
@@ -9,7 +10,9 @@ const BASE_URL = 'https://www.fazendasbrasil.com.br';
 
 export async function runScraperScrapeOnly(targetUrl, organizationId) {
   try {
+    await assertSafeExternalUrl(targetUrl);
     const { data: pageHtml } = await axios.get(targetUrl, {
+      timeout: 15000,
       headers: {
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
@@ -53,7 +56,9 @@ export async function runScraperScrapeOnly(targetUrl, organizationId) {
 
 export async function processPropertyScrapeOnly(url, organizationId) {
   try {
+    await assertSafeExternalUrl(url);
     const { data: html } = await axios.get(url, {
+      timeout: 15000,
       headers: { 'User-Agent': 'Mozilla/5.0' },
     });
     const $ = cheerio.load(html);

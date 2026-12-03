@@ -408,7 +408,7 @@ export interface Instance {
   tenant_id?: string;
   name: string;
   status: 'connected' | 'disconnected' | 'connecting' | 'qr_pending';
-  provider?: 'whatsmeow' | 'waha' | 'cloudapi';
+  provider?: 'waha';
   qr_code?: string;
   phone?: string;
   jid?: string;
@@ -640,32 +640,28 @@ export const instanceApi = {
     }),
 };
 
-// ---- Cloud API Credentials ----
-export const cloudCredentialsApi = {
+// ---- WAHA Credentials ----
+export const wahaCredentialsApi = {
   save: (data: {
     instanceId: string;
-    phoneNumberId: string;
-    businessAccountId: string;
-    appId: string;
-    appSecret: string;
-    accessToken: string;
-    apiVersion?: string;
-    webVerifyToken?: string;
+    wahaUrl: string;
+    wahaApiKey?: string;
+    wahaSession?: string;
   }) =>
-    apiRequest<{ success: boolean; data: any }>('/whatsapp-cloud/credentials', {
+    apiRequest<{ success: boolean; data: any }>('/waha/credentials', {
       method: 'POST',
       body: JSON.stringify(data),
     }),
 
   get: (instanceId: string) =>
-    apiRequest<{ success: boolean; data: any }>(`/whatsapp-cloud/credentials/${instanceId}`),
+    apiRequest<{ success: boolean; data: any }>(`/waha/credentials/${instanceId}`),
 
   delete: (instanceId: string) =>
-    apiRequest(`/whatsapp-cloud/credentials/${instanceId}`, { method: 'DELETE' }),
+    apiRequest(`/waha/credentials/${instanceId}`, { method: 'DELETE' }),
 
-  validate: (data: { phoneNumberId: string; accessToken: string }) =>
-    apiRequest<{ valid: boolean; error?: string; phone?: string; verifiedName?: string }>(
-      '/whatsapp-cloud/credentials/validate',
+  validate: (data: { wahaUrl: string; wahaApiKey?: string; wahaSession?: string }) =>
+    apiRequest<{ valid: boolean; error?: string; status?: string; phone?: string }>(
+      '/waha/credentials/validate',
       { method: 'POST', body: JSON.stringify(data) }
     ),
 };

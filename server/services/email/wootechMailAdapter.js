@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { getSupabaseServer } from '../../lib/supabase-server.js';
+import { decrypt } from '../../lib/crypto.js';
 import { eventBus, EVENTS } from '../../lib/eventBus.js';
 
 /**
@@ -29,7 +30,11 @@ class WootechMailAdapter {
     if (error || !creds) {
       throw new Error('BillionMail credentials not configured for tenant.');
     }
-    return creds.api_key_encrypted; // Assume decrypted in real prod
+    try {
+      return decrypt(creds.api_key_encrypted);
+    } catch {
+      return creds.api_key_encrypted;
+    }
   }
 
   /**

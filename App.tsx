@@ -103,6 +103,7 @@ const Agenda = lazy(() => import('./views/CRM/Agenda'));
 const WaitlistLeads = lazy(() => import('./views/admin/WaitlistLeads'));
 const Dashboard360 = lazy(() => import('./views/admin/Dashboard360'));
 const QuizCampaigns = lazy(() => import('./views/QuizCampaigns'));
+const Funnels = lazy(() => import('./views/Funnels'));
 const PublicQuiz = lazy(() => import('./views/PublicQuiz'));
 
 // Rural-Specific
@@ -425,6 +426,7 @@ const AppContent: React.FC = () => {
             />
             <Route path="landing-pages" element={<LandingPageManager />} />
             <Route path="quiz" element={<QuizCampaigns />} />
+            <Route path="funis" element={<Funnels />} />
             <Route path="landing-pages/:id" element={<LandingPageEditor />} />
             <Route path="site" element={<SiteManager />} />
             <Route path="site/pages/:id" element={<SitePageEditor />} />
@@ -543,6 +545,7 @@ const AppContent: React.FC = () => {
             />
             <Route path="landing-pages" element={<LandingPageManager />} />
             <Route path="quiz" element={<QuizCampaigns />} />
+            <Route path="funis" element={<Funnels />} />
             <Route path="landing-pages/:id" element={<LandingPageEditor />} />
             <Route path="site" element={<SiteManager />} />
             <Route path="site/pages/:id" element={<SitePageEditor />} />

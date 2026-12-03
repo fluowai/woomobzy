@@ -30,7 +30,7 @@ export const ServiceUnavailableScreen: React.FC<ServiceUnavailableProps> = ({
         <ul className="space-y-1.5">
           <li>✅ Frontend chamando /api/whatsapp pelo mesmo domínio</li>
           <li>✅ Backend Node.js online no servidor</li>
-          <li>✅ WhatsMeow (Go) rodando internamente em 127.0.0.1:3100</li>
+          <li>✅ Servidor WAHA online e configurado em WAHA_DEFAULT_URL</li>
         </ul>
         {serviceError && (
           <p className="mt-3 rounded-lg bg-white/70 border border-border px-3 py-2 text-xs break-words">

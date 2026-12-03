@@ -6,6 +6,8 @@
 
 import { getSupabaseServer } from '../../lib/supabase-server.js';
 import { logger } from '../../utils/logger.js';
+import { isFutureDate } from './runtimeContracts.js';
+import { eventBus, EVENTS } from '../../lib/eventBus.js';
 
 /**
  * Simulate real estate financing (Tabela Price)
@@ -62,9 +64,19 @@ export async function sendMessage(input, context) {
   
   const supabase = getSupabaseServer();
   
-  // This would integrate with Evolution API, Meta API, or WebSocket
-  // For now, return success - actual implementation depends on channel
   logger.info('[sendMessage] Sending message', { conversation_id, channel, organizationId });
+
+  const correlationId = context.correlationId || `ai_${Date.now()}`;
+  eventBus.publish(EVENTS.COMMUNICATION.OUTBOUND_QUEUED, {
+    tenant_id: organizationId,
+    correlation_id: correlationId,
+    conversation_id,
+    channel,
+    content,
+    media_url: media_url || null,
+    lead_id: context.leadId || null,
+    source: 'ai_agent'
+  });
   
   // Log the outbound message
   if (context.leadId) {
@@ -84,8 +96,9 @@ export async function sendMessage(input, context) {
   
   return {
     success: true,
-    message_id: `msg_${Date.now()}`,
-    sent: true
+    message_id: correlationId,
+    queued: true,
+    delivered: false
   };
 }
 
@@ -340,19 +353,35 @@ export async function scheduleVisit(input, context) {
 
   const finalDatetime = datetime || date_time;
 
-  if (!finalDatetime) {
-    throw new Error('datetime é obrigatório para agendar a visita');
+  if (!finalDatetime || !leadId) {
+    throw new Error('datetime e leadId são obrigatórios para agendar a visita');
+  }
+
+  const visitDate = new Date(finalDatetime);
+  if (!isFutureDate(finalDatetime)) {
+    throw new Error('datetime deve ser uma data futura válida');
   }
 
   const supabase = getSupabaseServer();
   
+  const { data: conflicts, error: conflictError } = await supabase
+    .from('lead_appointments')
+    .select('id')
+    .eq('organization_id', organizationId)
+    .eq('appointment_date', visitDate.toISOString())
+    .neq('status', 'canceled')
+    .limit(1);
+
+  if (conflictError) throw conflictError;
+  if (conflicts?.length) throw new Error('Já existe um compromisso nesse horário');
+
   const { data: visit, error } = await supabase
     .from('lead_appointments')
     .insert({
       organization_id: organizationId,
       lead_id: leadId,
       title: 'Visita Agendada via IA',
-      appointment_date: finalDatetime,
+      appointment_date: visitDate.toISOString(),
       type: 'Visita',
       status: 'pending',
       notes: [
@@ -370,7 +399,7 @@ export async function scheduleVisit(input, context) {
     .from('leads')
     .update({ 
       status: 'Visita',
-      next_visit_at: finalDatetime
+      next_visit_at: visitDate.toISOString()
     })
     .eq('id', leadId)
     .eq('organization_id', organizationId);
@@ -380,7 +409,7 @@ export async function scheduleVisit(input, context) {
   return {
     success: true,
     visit_id: visit.id,
-    confirmed_datetime: finalDatetime,
+    confirmed_datetime: visit.appointment_date,
     message: "Visita agendada com sucesso!"
   };
 }
@@ -392,24 +421,53 @@ export async function createFollowup(input, context) {
   const { due_at, reason } = input;
   const { organizationId, leadId } = context;
 
-  if (!due_at) {
+  if (!due_at || !leadId) {
     throw new Error('due_at é obrigatório para o follow-up');
   }
 
+  const dueDate = new Date(due_at);
+  if (!isFutureDate(due_at)) {
+    throw new Error('due_at deve ser uma data futura válida');
+  }
+
   const supabase = getSupabaseServer();
-  
-  await supabase
+
+  const { data: followup, error: followupError } = await supabase
+    .from('lead_followups')
+    .insert({
+      organization_id: organizationId,
+      lead_id: leadId,
+      title: reason || 'Follow-up automático da IA',
+      notes: reason || null,
+      due_at: dueDate.toISOString(),
+      kind: 'follow_up',
+      status: 'pending',
+      metadata: {
+        source: 'ai_agent',
+        conversation_id: context.conversationId || null,
+        idempotency_key: context.idempotencyKey || null
+      }
+    })
+    .select('id, due_at, kind, status')
+    .single();
+
+  if (followupError) throw followupError;
+
+  const { error: leadError } = await supabase
     .from('leads')
     .update({ 
-      next_follow_up_at: due_at,
+      next_follow_up_at: dueDate.toISOString(),
       ai_next_action: reason || 'Follow-up agendado'
     })
     .eq('id', leadId)
     .eq('organization_id', organizationId);
 
+  if (leadError) throw leadError;
+
   return {
     success: true,
-    follow_up_date: due_at,
+    follow_up_id: followup.id,
+    follow_up_date: followup.due_at,
     message: "Follow-up agendado com sucesso."
   };
 }

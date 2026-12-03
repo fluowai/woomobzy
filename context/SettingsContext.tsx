@@ -43,11 +43,31 @@ const sanitizeClientIntegrations = (
   integrations: SiteSettings['integrations']
 ) => {
   if (!integrations) return integrations;
-  const safe = { ...integrations };
-  if (safe.orulo) {
-    safe.orulo = { enabled: safe.orulo.enabled };
+  const safe: Record<string, any> = { ...integrations };
+  // Never expose secret API keys or tokens in client state
+  const secretKeys = [
+    'openaiKey',
+    'groqKey',
+    'geminiKey',
+    'asaasKey',
+    'zapsignKey',
+    'clicksignKey',
+    'docusignKey',
+    'cvcrmKey',
+    'biaKey',
+    'wahaApiKey',
+    'serperKey',
+  ];
+  for (const key of secretKeys) {
+    if (key in safe) delete safe[key];
   }
-  return safe;
+  if (safe.orulo) {
+    safe.orulo = { enabled: Boolean(safe.orulo.enabled) };
+  }
+  if (safe.evolutionApi) {
+    safe.evolutionApi = { enabled: Boolean(safe.evolutionApi.enabled) };
+  }
+  return safe as SiteSettings['integrations'];
 };
 
 export const SettingsProvider: React.FC<{

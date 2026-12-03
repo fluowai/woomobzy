@@ -1,6 +1,7 @@
 import { getSupabaseServer } from '../../lib/supabase-server.js';
 import { eventBus, EVENTS } from '../../lib/eventBus.js';
 import { v4 as uuidv4 } from 'uuid';
+import { logger } from '../../utils/logger.js';
 
 /**
  * Wootech Tool Gateway
@@ -18,7 +19,7 @@ class WootechToolGateway {
    */
   registerTool(name, schema, executor) {
     this.registry.set(name, { schema, executor });
-    console.log(`[ToolGateway] Registered tool: ${name}`);
+    logger.info('[ToolGateway] Registered tool', { name });
   }
 
   /**
@@ -29,7 +30,7 @@ class WootechToolGateway {
    * @param {object} args - Parameters extracted by the LLM
    */
   async executeTool(tenantId, agentId, toolName, args) {
-    console.log(`[ToolGateway] Agent ${agentId} executing ${toolName} for tenant ${tenantId}`);
+    logger.info('[ToolGateway] Executing tool', { agentId, toolName, tenantId });
     
     // 1. Validate tool exists
     const tool = this.registry.get(toolName);
@@ -47,7 +48,7 @@ class WootechToolGateway {
       .single();
 
     if (error || !permission || !permission.is_enabled) {
-      console.error(`[ToolGateway] Unauthorized tool execution attempt: ${toolName} by agent ${agentId}`);
+      logger.warn('[ToolGateway] Unauthorized tool execution attempt', { toolName, agentId });
       throw new Error(`Agent is not authorized to execute ${toolName}.`);
     }
 
@@ -60,7 +61,7 @@ class WootechToolGateway {
       // Emit event if successful execution modifies state (handled within tools ideally)
       return result;
     } catch (err) {
-      console.error(`[ToolGateway] Error executing ${toolName}:`, err);
+      logger.error('[ToolGateway] Error executing tool', { toolName, error: err.message });
       throw err;
     }
   }

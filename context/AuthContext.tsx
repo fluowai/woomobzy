@@ -155,7 +155,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
       const queryPromise = supabase
         .from('profiles')
         .select(
-          'id, email, name, role, avatar_url, organization_id, created_at'
+          'id, email, role, avatar_url, organization_id, created_at'
         )
         .eq('id', userId)
         .single();

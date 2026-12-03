@@ -203,14 +203,6 @@ const LegalContracts: React.FC = () => {
   };
 
   const sendViaWhatsApp = async (contract: Contract) => {
-    if (!settings.integrations?.evolutionApi?.enabled) {
-      setWhatsappStatus({
-        type: 'error',
-        message: 'Evolution API não configurada ou desativada.',
-      });
-      return;
-    }
-
     setIsSendingWhatsApp(true);
     setWhatsappStatus(null);
 
@@ -218,18 +210,33 @@ const LegalContracts: React.FC = () => {
     const message = `*DOCUMENTO JURÍDICO - ${contract.title.toUpperCase()}*\n\nOlá ${contract.clientName}, segue a minuta do contrato para sua análise:\n\n${content}`;
 
     try {
-      const result = await callApi('/api/whatsapp-proxy/send-text', {
+      const instances = await callApi('/api/whatsapp/instances');
+      const activeInstance =
+        (Array.isArray(instances)
+          ? instances.find((i: any) => i.status === 'connected') || instances[0]
+          : null);
+
+      if (!activeInstance?.id) {
+        setWhatsappStatus({
+          type: 'error',
+          message: 'Nenhuma instância WhatsApp (WAHA) configurada. Conecte uma instância em Conexões.',
+        });
+        return;
+      }
+
+      const result = await callApi('/api/whatsapp/messages/send', {
         method: 'POST',
         body: JSON.stringify({
-          phone: contract.clientPhone,
-          message,
+          instance_id: activeInstance.id,
+          to: String(contract.clientPhone || '').replace(/\D/g, ''),
+          text: message,
         }),
       });
 
       if (result.success) {
         setWhatsappStatus({
           type: 'success',
-          message: 'Contrato enviado com sucesso via WhatsApp!',
+          message: 'Contrato enviado com sucesso via WhatsApp (WAHA)!',
         });
       } else {
         setWhatsappStatus({

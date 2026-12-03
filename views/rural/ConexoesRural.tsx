@@ -148,7 +148,7 @@ const ConexoesRural: React.FC = () => {
         </h2>
         <p className="text-black/50 font-medium italic mb-8 max-w-md mx-auto">
           O módulo WhatsApp precisa consultar /api/whatsapp pelo mesmo domínio e
-          que o WhatsMeow esteja rodando internamente na porta 3100.
+          que o servidor WAHA esteja acessível e configurado.
         </p>
         <button
           onClick={() => {

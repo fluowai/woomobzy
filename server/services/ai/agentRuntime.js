@@ -17,6 +17,9 @@ import { getConversationStateManager } from './conversationStateManager.js';
 import { ConversationGuard } from './conversationGuard.js';
 import { getLLMOrchestrator } from './llmProvider.js';
 import { getPolicyEngine } from './toolRegistry.js';
+import { getAITaskOrchestrator } from './taskOrchestrator.js';
+import { buildToolIdempotencyKey, getAgentVersionConfig } from './runtimeContracts.js';
+import { classifyIntent } from './intentRouter.js';
 
 export class AgentRuntime {
   constructor() {
@@ -24,6 +27,7 @@ export class AgentRuntime {
     this.guard = new ConversationGuard();
     this.llmProvider = getLLMOrchestrator();
     this.policyEngine = getPolicyEngine();
+    this.taskOrchestrator = getAITaskOrchestrator();
   }
 
   /**
@@ -38,6 +42,7 @@ export class AgentRuntime {
     agentId,
     messageContent,
     mediaUrl = null,
+    skipUserMessage = false,
     contextOverrides = {}
   }) {
     const startTime = Date.now();
@@ -50,7 +55,8 @@ export class AgentRuntime {
         .select(`
           *,
           ai_agent_versions!ai_agent_versions_agent_id_fkey (
-            id, version, prompt, model, model_config, tools, permissions
+            id, version, prompt, model, model_config, tools, permissions,
+            guardrails, handoff_config, memory_config, workflow_config
           )
         `)
         .eq('id', agentId)
@@ -63,6 +69,11 @@ export class AgentRuntime {
                          || agent.ai_agent_versions[0];
                          
       if (!activeVersion) throw new Error('Agent has no active version');
+
+      const normalizedVersion = getAgentVersionConfig(activeVersion);
+      activeVersion.guardrails = normalizedVersion.guardrails;
+      activeVersion.handoffs = normalizedVersion.handoffs;
+      activeVersion.tools = normalizedVersion.tools;
 
       // 2. Load Conversation State
       let conversationState = await this.stateManager.getOrCreateState(organizationId, conversationId, channel, instanceId);
@@ -78,28 +89,63 @@ export class AgentRuntime {
         });
       }
 
+      if (leadId && conversationState.leadId !== leadId) {
+        conversationState = await this.stateManager.updateState(
+          organizationId,
+          conversationId,
+          { leadId, currentAgentId: agentId, channel }
+        );
+      }
+
+      const intent = classifyIntent(messageContent, conversationState.intent);
+      if (intent.intent !== conversationState.intent || intent.confidence !== conversationState.intentConfidence) {
+        conversationState = await this.stateManager.updateState(
+          organizationId,
+          conversationId,
+          {
+            intent: intent.intent,
+            intentConfidence: intent.confidence,
+            context: { operation: intent.operation, segment: intent.segment },
+            channel
+          }
+        );
+      }
+
       // Add the user message to history
-      await this.stateManager.addMessage(organizationId, conversationId, 'user', messageContent, { mediaUrl });
+      if (!skipUserMessage) {
+        await this.stateManager.addMessage(organizationId, conversationId, 'user', messageContent, { mediaUrl });
+      }
 
       // 3. Pre-generation Guardrails
       // We check for sensitive data or loops
       const preGuard = await this.guard.preGenerationCheck(activeVersion, messageContent, conversationState);
-      if (preGuard && !preGuard.allowed) {
+      if (preGuard && !preGuard.passed) {
         const blocks = preGuard.blocks || [];
         if (blocks.length > 0) {
           // Guard blocked the conversation (e.g. asking for CC)
           logger.warn('[AgentRuntime] Pre-guard blocked generation', { blocks });
-          // Temporarily disabled for testing
-          // return {
-          //   response: "Desculpe, não posso processar essa solicitação por questões de segurança.",
-          //   status: 'blocked',
-          //   latencyMs: Date.now() - startTime
-          // };
+          const blockedResponse = blocks.some((block) => block.type === 'SENSITIVE_DATA_REQUEST')
+            ? 'Por segurança, não posso solicitar ou processar esse tipo de dado nesta conversa. Posso continuar com informações gerais do imóvel ou encaminhar você para um atendente.'
+            : 'Não consegui continuar esta etapa com segurança. Vou encaminhar a conversa para um atendente.';
+          await this.stateManager.addMessage(organizationId, conversationId, 'assistant', blockedResponse, {
+            blocked: true,
+            guardBlocks: blocks
+          });
+          return {
+            response: blockedResponse,
+            status: 'blocked',
+            guardBlocks: blocks,
+            latencyMs: Date.now() - startTime
+          };
         }
       }
 
       // 4. Build Prompt
-      const systemPrompt = this._buildSystemPrompt(activeVersion, conversationState);
+      const systemPrompt = this._buildSystemPrompt(
+        activeVersion,
+        conversationState,
+        contextOverrides
+      );
       const messages = this._buildMessages(systemPrompt, conversationState);
       const tools = await this._loadTools(activeVersion.id, organizationId);
       
@@ -163,7 +209,8 @@ export class AgentRuntime {
               organizationId,
               conversationId,
               leadId,
-              agentVersionId: activeVersion.id
+              agentVersionId: activeVersion.id,
+              idempotencyKey: buildToolIdempotencyKey(conversationId, call.id || toolCallId, toolName)
             };
 
             let toolResult;
@@ -184,6 +231,37 @@ export class AgentRuntime {
               arguments: toolArgs,
               result: toolResult
             });
+
+            await this.stateManager.recordToolResult(
+              organizationId,
+              conversationId,
+              toolName,
+              toolArgs,
+              toolResult
+            );
+
+            if (toolResult.code === 'APPROVAL_REQUIRED' || toolResult.requiresApproval) {
+              try {
+                await this.taskOrchestrator.createTask({
+                  organizationId,
+                  conversationId,
+                  leadId,
+                  agentId,
+                  operationId: agent.operation_id || null,
+                  taskType: 'TOOL_APPROVAL',
+                  objective: `Aprovar a execução da ferramenta ${toolName}`,
+                  input: { toolName, arguments: toolArgs },
+                  status: 'WAITING_APPROVAL',
+                  maxAttempts: 1
+                });
+              } catch (taskError) {
+                logger.error('[AgentRuntime] Failed to create approval task', {
+                  error: taskError.message,
+                  toolName,
+                  conversationId
+                });
+              }
+            }
 
             currentMessages.push({
               role: 'tool',
@@ -207,11 +285,78 @@ export class AgentRuntime {
         finalResponse = "Desculpe, tive um problema ao processar sua solicitação.";
       }
 
-      // 6. Post-generation Guardrails (No implementation needed right now, but hook is here)
-      // e.g., check if the agent generated sensitive data
+      // 6. Post-generation Guardrails
+      const postGuard = await this.guard.postGenerationCheck(
+        activeVersion,
+        finalResponse,
+        conversationState,
+        { toolCalls: toolCallsHistory }
+      );
+
+      if (!postGuard.passed) {
+        logger.warn('[AgentRuntime] Post-guard rejected response', {
+          conversationId,
+          violations: postGuard.violations
+        });
+
+        const safeResponse = postGuard.violations?.some(
+          (violation) => violation.severity === 'CRITICAL'
+        )
+          ? 'Não posso confirmar esse dado sem consultar uma fonte oficial. Vou encaminhar sua solicitação para um atendente.'
+          : 'Vou revisar essa informação antes de confirmar. Posso encaminhar você para um atendente para concluir o atendimento.';
+
+        await this.stateManager.addMessage(organizationId, conversationId, 'assistant', safeResponse, {
+          guardViolations: postGuard.violations,
+          requiresHumanReview: true
+        });
+
+        return {
+          response: safeResponse,
+          status: 'guard_blocked',
+          toolCalls: toolCallsHistory,
+          guardViolations: postGuard.violations,
+          latencyMs: Date.now() - startTime
+        };
+      }
+
+      const handoffCheck = postGuard.checks?.find((check) => check.type === 'HANDOFF_TRIGGERED');
+      let handoff = null;
+      if (handoffCheck?.handoff) {
+        const targetRole = handoffCheck.handoff.toAgent;
+        const { data: targetAgents } = await supabase
+          .from('ai_agents')
+          .select('id, name, role, status')
+          .eq('organization_id', organizationId)
+          .eq('status', 'PUBLISHED')
+          .eq('role', targetRole)
+          .limit(1);
+
+        const targetAgent = targetAgents?.[0];
+        if (targetAgent) {
+          handoff = await this.stateManager.executeHandoff(
+            organizationId,
+            conversationId,
+            agentId,
+            targetAgent.id,
+            handoffCheck.handoff.reason,
+            handoffCheck.handoff.summary
+          );
+          logger.info('[AgentRuntime] Handoff executed', {
+            conversationId,
+            fromAgentId: agentId,
+            toAgentId: targetAgent.id,
+            reason: handoffCheck.handoff.reason
+          });
+        } else {
+          logger.warn('[AgentRuntime] Handoff target not found', {
+            conversationId,
+            targetRole
+          });
+        }
+      }
       
       // 7. Save State
-      await this.stateManager.addMessage(organizationId, conversationId, 'agent', finalResponse, {
+      await this.stateManager.addMessage(organizationId, conversationId, 'assistant', finalResponse, {
         toolCalls: toolCallsHistory
       });
       
@@ -222,6 +367,7 @@ export class AgentRuntime {
         response: finalResponse,
         status: 'success',
         toolCalls: toolCallsHistory,
+        handoff,
         latencyMs: Date.now() - startTime
       };
 
@@ -236,7 +382,7 @@ export class AgentRuntime {
     }
   }
 
-  _buildSystemPrompt(activeVersion, conversationState) {
+  _buildSystemPrompt(activeVersion, conversationState, contextOverrides = {}) {
     // Determine the base prompt
     let promptBase = '';
     if (activeVersion.prompt && activeVersion.prompt.full) {
@@ -255,6 +401,7 @@ INFORMAÇÕES DE CONTEXTO (Não repita o que já foi perguntado):
 - Status da Conversa: ${conversationState.status}
 - Dados Conhecidos do Lead: ${JSON.stringify(conversationState.lead_memory || {})}
 - Slots Preenchidos: ${JSON.stringify(conversationState.slots || {})}
+- Contexto adicional autorizado: ${JSON.stringify(contextOverrides)}
 `;
 
     return promptBase + '\n\n' + contextStr;

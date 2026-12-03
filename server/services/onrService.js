@@ -8,21 +8,19 @@ const ONR_BASE_URL =
 
 class ONRService {
   constructor() {
-    this.token = null;
-    this.tokenExpiresAt = null;
+    this.tokens = new Map();
   }
 
   /**
-   * Autentica na API do ONR e armazena o token temporariamente.
-   * Em produção, isso pode ser atrelado às chaves (client_id/secret) da organização.
+   * Autentica na API do ONR e armazena o token isolado por clientId (multi-tenant safe).
    */
   async authenticate(clientId, clientSecret) {
-    if (this.token && this.tokenExpiresAt && this.tokenExpiresAt > new Date()) {
-      return this.token;
+    const cached = this.tokens.get(clientId);
+    if (cached && cached.expiresAt > new Date()) {
+      return cached.token;
     }
 
     try {
-      // O endpoint exato de auth pode variar conforme o Swagger mais atual
       const response = await fetch(`${ONR_BASE_URL}/auth/token`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -38,15 +36,11 @@ class ONRService {
       }
 
       const data = await response.json();
-      this.token = data.access_token;
-
-      // Armazena a validade com 5 minutos de folga para renovação preventiva
       const expiresIn = data.expires_in || 3600;
-      this.tokenExpiresAt = new Date(
-        new Date().getTime() + (expiresIn - 300) * 1000
-      );
+      const expiresAt = new Date(Date.now() + (expiresIn - 300) * 1000);
+      this.tokens.set(clientId, { token: data.access_token, expiresAt });
 
-      return this.token;
+      return data.access_token;
     } catch (error) {
       console.error('[ONR Service] Erro ao autenticar:', error.message);
       throw error;

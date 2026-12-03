@@ -8,6 +8,8 @@ import express from 'express';
 import { getSupabaseServer } from '../lib/supabase-server.js';
 import { getAgentArchitect } from '../services/ai/agentArchitect.js';
 import { getToolRegistry } from '../services/ai/toolRegistry.js';
+import { getAIHealthMonitor } from '../services/ai/healthMonitor.js';
+import { getAITaskOrchestrator } from '../services/ai/taskOrchestrator.js';
 import { logger } from '../utils/logger.js';
 
 const router = express.Router();
@@ -737,6 +739,53 @@ router.get('/:id/metrics', async (req, res) => {
   } catch (error) {
     logger.error('[aiOperations] Metrics error', { error: error.message });
     res.status(500).json({ error: 'Failed to get metrics' });
+  }
+});
+
+router.post('/:id/health/evaluate', async (req, res) => {
+  try {
+    const organizationId = await getOrgId(req);
+    const periodHours = Math.min(Math.max(Number(req.body?.periodHours || 24), 1), 168);
+    const monitor = getAIHealthMonitor();
+    const health = await monitor.evaluateOperation(req.params.id, organizationId, periodHours);
+    res.json({ health });
+  } catch (error) {
+    logger.error('[aiOperations] Health evaluation error', { error: error.message });
+    res.status(500).json({ error: 'Failed to evaluate AI operation health' });
+  }
+});
+
+router.get('/:id/tasks/approvals', async (req, res) => {
+  try {
+    const organizationId = await getOrgId(req);
+    const operationId = req.params.id;
+    const tasks = await getAITaskOrchestrator().listPendingApprovals(organizationId, Number(req.query.limit || 50));
+    res.json({ tasks: tasks.filter((task) => !task.operation_id || task.operation_id === operationId) });
+  } catch (error) {
+    logger.error('[aiOperations] Approval list error', { error: error.message });
+    res.status(500).json({ error: 'Failed to list approval tasks' });
+  }
+});
+
+router.post('/:id/tasks/:taskId/approve', async (req, res) => {
+  try {
+    const organizationId = await getOrgId(req);
+    const task = await getAITaskOrchestrator().approveTask(req.params.taskId, organizationId, req.authUserId || req.userId, req.params.id);
+    res.json({ task });
+  } catch (error) {
+    logger.error('[aiOperations] Approval action error', { error: error.message });
+    res.status(500).json({ error: 'Failed to approve task' });
+  }
+});
+
+router.post('/:id/tasks/:taskId/reject', async (req, res) => {
+  try {
+    const organizationId = await getOrgId(req);
+    const task = await getAITaskOrchestrator().rejectTask(req.params.taskId, organizationId, req.authUserId || req.userId, req.body?.reason, req.params.id);
+    res.json({ task });
+  } catch (error) {
+    logger.error('[aiOperations] Rejection action error', { error: error.message });
+    res.status(500).json({ error: 'Failed to reject task' });
   }
 });
 
